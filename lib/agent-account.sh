@@ -289,6 +289,15 @@ aa_claude_link_shared() {
   return 0
 }
 
+# kill -0 also fails for a live process of another user (EPERM), for example
+# a start under sudo: only "No such process" (ESRCH) means that it has ended.
+# The C locale keeps that text in English.
+aa_pid_gone() { # pid
+  local out
+  out=$(LC_ALL=C; kill -0 "$1" 2>&1) && return 1
+  [[ $out == *"No such process"* ]]
+}
+
 # One refresh of a home at a time: several agents of one account often start
 # together, and two backups of one settings.json must not cross. The lock is
 # a file with the pid of its owner. The shell creates it exclusively with
@@ -318,7 +327,7 @@ aa_lock() { # home
     owner=$lock
     [[ -d $lock ]] && owner=$lock/pid
     [[ -r $owner ]] && { IFS= read -r pid <"$owner"; } 2>/dev/null
-    if [[ -n $pid ]] && ! kill -0 "$pid" 2>/dev/null &&
+    if [[ -n $pid ]] && aa_pid_gone "$pid" &&
       (set -C; printf "%s\n" "$$" >"$takeover") 2>/dev/null; then
       # The owner read above may have released the lock and exited since, and
       # a new owner may hold it now: remove it only when it still names that
