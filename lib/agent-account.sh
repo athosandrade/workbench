@@ -295,9 +295,12 @@ aa_claude_link_shared() {
 # noclobber, without an external mkdir (macOS has no flock). A lock whose
 # owner is gone is taken over, including a lock folder of an older version.
 # A lock without a pid can belong to a live owner between its create and its
-# write, so it is never taken over. Waits up to 10 s.
+# write, so it is never taken over. Takeovers take turns through a second
+# noclobber file, so that no other takeover removes the lock between the last
+# pid read and the removal. Waits up to 10 s.
 aa_lock() { # home
   local lock="$1/.agent-account.lock" pid="" cur="" owner="" tries=0
+  local takeover="$1/.agent-account.lock.break"
   while ! (set -C; printf "%s\n" "$$" >"$lock") 2>/dev/null; do
     # No lock there: its owner just removed it (try again), or the home is
     # not writable (fail now).
@@ -309,19 +312,29 @@ aa_lock() { # home
     owner=$lock
     [[ -d $lock ]] && owner=$lock/pid
     [[ -r $owner ]] && { IFS= read -r pid <"$owner"; } 2>/dev/null
-    if [[ -n $pid ]] && ! kill -0 "$pid" 2>/dev/null; then
+    if [[ -n $pid ]] && ! kill -0 "$pid" 2>/dev/null &&
+      (set -C; printf "%s\n" "$$" >"$takeover") 2>/dev/null; then
       # The owner read above may have released the lock and exited since, and
-      # a new owner may hold it now: remove it only when it still names that pid.
+      # a new owner may hold it now: remove it only when it still names that
+      # pid. Only the holder of $takeover removes the lock of another pid, and a
+      # dead owner cannot remove its own, so the lock stays the same until rm.
       cur=""
       owner=$lock
       [[ -d $lock ]] && owner=$lock/pid
       [[ -r $owner ]] && { IFS= read -r cur <"$owner"; } 2>/dev/null
       [[ $cur == "$pid" ]] && rm -rf "$lock"
+      rm -f "$takeover"
       continue
     fi
     tries=$((tries + 1))
     if ((tries > 100)); then
-      aa_say "$lock is held by pid ${pid:-unknown}; if no agent-account or agent start runs, remove it"
+      # A takeover that died between its create and its rm leaves $takeover.
+      # Its removal could race with a live takeover, so only the user removes it.
+      if [[ -e $takeover || -L $takeover ]]; then
+        aa_say "$lock is held by pid ${pid:-unknown}, and a takeover left $takeover; if no agent-account or agent start runs, remove both"
+      else
+        aa_say "$lock is held by pid ${pid:-unknown}; if no agent-account or agent start runs, remove it"
+      fi
       return 1
     fi
     sleep 0.1
