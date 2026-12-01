@@ -445,6 +445,27 @@ check_eq "parallel starts: no link written into the shared plugins folder" "" \
 check_eq "parallel starts: no link written into a new shared folder" "" "$(ls -A "$HOME/.claude/newdir")"
 rm -rf "$HOME/.claude/newdir" "$H/newdir"
 
+# A lock left by a start that died (its pid is gone) is taken over, and an
+# unlock never removes a lock that names another, live pid.
+true &
+dead=$!
+wait "$dead"
+mkdir "$H/.agent-account.lock"
+echo "$dead" >"$H/.agent-account.lock/pid"
+out=$(claude 2>&1)
+check_eq "orphan lock: the start runs" 0 $?
+check "orphan lock: the real binary runs" "real-claude" "$out"
+check_true "orphan lock: no lock is left" test ! -e "$H/.agent-account.lock"
+sleep 30 &
+live=$!
+mkdir "$H/.agent-account.lock"
+echo "$live" >"$H/.agent-account.lock/pid"
+(. "$REPO/lib/agent-account.sh" && aa_unlock "$H")
+check_true "unlock keeps a lock of another live pid" test -d "$H/.agent-account.lock"
+kill "$live" 2>/dev/null
+wait "$live" 2>/dev/null
+rm -rf "$H/.agent-account.lock"
+
 # --- labels and tags --------------------------------------------------------------
 
 "$AA" add claude admin --label adm --tag work >/dev/null
