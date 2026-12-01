@@ -294,7 +294,7 @@ aa_claude_link_shared() {
 # a folder (mkdir is atomic, and bash 3.2 on macOS has no flock) with the pid
 # of its owner. A lock whose owner is gone is taken over. Waits up to 10 s.
 aa_lock() { # home
-  local lock="$1/.agent-account.lock" pid="" tries=0
+  local lock="$1/.agent-account.lock" pid="" cur="" tries=0
   while ! mkdir "$lock" 2>/dev/null; do
     # No lock there: its owner just removed it (try again), or the home is
     # not writable (fail now).
@@ -306,7 +306,11 @@ aa_lock() { # home
     [[ -r $lock/pid ]] && IFS= read -r pid <"$lock/pid"
     # No pid yet: the owner is between its mkdir and its write; wait 2 s.
     if [[ -n $pid ]] && ! kill -0 "$pid" 2>/dev/null || { [[ -z $pid ]] && ((tries >= 20)); }; then
-      rm -rf "$lock"
+      # The owner read above may have released the lock and exited since, and
+      # a new owner may hold it now: remove it only when it still names that pid.
+      cur=""
+      [[ -r $lock/pid ]] && IFS= read -r cur <"$lock/pid"
+      [[ $cur == "$pid" ]] && rm -rf "$lock"
       continue
     fi
     tries=$((tries + 1))
@@ -319,7 +323,14 @@ aa_lock() { # home
   echo $$ >"$lock/pid"
 }
 
-aa_unlock() { rm -rf "$1/.agent-account.lock"; }
+# Only the owner removes the lock: a lock taken over by mistake must not
+# release the next owner's lock too.
+aa_unlock() {
+  local pid=""
+  [[ -r $1/.agent-account.lock/pid ]] && IFS= read -r pid <"$1/.agent-account.lock/pid"
+  [[ $pid == "$$" ]] && rm -rf "$1/.agent-account.lock"
+  return 0
+}
 
 # Bring an account home up to date: links, and for Claude its .claude.json.
 # Exit 1: the home cannot be prepared. Exit 2: the home is ready, but its MCP
