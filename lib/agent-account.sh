@@ -291,25 +291,32 @@ aa_claude_link_shared() {
 
 # One refresh of a home at a time: several agents of one account often start
 # together, and two backups of one settings.json must not cross. The lock is
-# a folder (mkdir is atomic, and bash 3.2 on macOS has no flock) with the pid
-# of its owner. A lock whose owner is gone is taken over. Waits up to 10 s.
+# a file with the pid of its owner. The shell creates it exclusively with
+# noclobber, without an external mkdir (macOS has no flock). A lock whose
+# owner is gone is taken over, including a lock folder of an older version.
+# Waits up to 10 s.
 aa_lock() { # home
-  local lock="$1/.agent-account.lock" pid="" cur="" tries=0
-  while ! mkdir "$lock" 2>/dev/null; do
+  local lock="$1/.agent-account.lock" pid="" cur="" owner="" tries=0 empty=0
+  while ! (set -C; printf "%s\n" "$$" >"$lock") 2>/dev/null; do
     # No lock there: its owner just removed it (try again), or the home is
     # not writable (fail now).
-    if [[ ! -d $lock ]]; then
+    if [[ ! -e $lock ]]; then
       [[ -w $1 ]] || return 1
       continue
     fi
     pid=""
-    [[ -r $lock/pid ]] && IFS= read -r pid <"$lock/pid"
-    # No pid yet: the owner is between its mkdir and its write; wait 2 s.
-    if [[ -n $pid ]] && ! kill -0 "$pid" 2>/dev/null || { [[ -z $pid ]] && ((tries >= 20)); }; then
+    owner=$lock
+    [[ -d $lock ]] && owner=$lock/pid
+    [[ -r $owner ]] && { IFS= read -r pid <"$owner"; } 2>/dev/null
+    if [[ -z $pid ]]; then empty=$((empty + 1)); else empty=0; fi
+    # No pid yet: the owner is between its create and its write; wait 2 s.
+    if [[ -n $pid ]] && ! kill -0 "$pid" 2>/dev/null || { [[ -z $pid ]] && ((empty >= 20)); }; then
       # The owner read above may have released the lock and exited since, and
       # a new owner may hold it now: remove it only when it still names that pid.
       cur=""
-      [[ -r $lock/pid ]] && IFS= read -r cur <"$lock/pid"
+      owner=$lock
+      [[ -d $lock ]] && owner=$lock/pid
+      [[ -r $owner ]] && { IFS= read -r cur <"$owner"; } 2>/dev/null
       [[ $cur == "$pid" ]] && rm -rf "$lock"
       continue
     fi
@@ -320,15 +327,15 @@ aa_lock() { # home
     fi
     sleep 0.1
   done
-  echo $$ >"$lock/pid"
+  return 0
 }
 
 # Only the owner removes the lock: a lock taken over by mistake must not
 # release the next owner's lock too.
 aa_unlock() {
-  local pid=""
-  [[ -r $1/.agent-account.lock/pid ]] && IFS= read -r pid <"$1/.agent-account.lock/pid"
-  [[ $pid == "$$" ]] && rm -rf "$1/.agent-account.lock"
+  local lock="$1/.agent-account.lock" pid=""
+  [[ -f $lock && -r $lock ]] && IFS= read -r pid 2>/dev/null <"$lock"
+  [[ $pid == "$$" ]] && rm -f "$lock"
   return 0
 }
 

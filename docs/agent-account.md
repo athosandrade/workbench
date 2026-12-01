@@ -101,9 +101,10 @@ stays the normal one.
 ### Several starts at the same time
 
 Starts of the same Claude Code or Codex account take turns. They use a lock
-folder, `.agent-account.lock`, in the home. A start waits up to about
+file, `.agent-account.lock`, in the home. A start waits up to about
 10 seconds, and then it stops with an error. The message names the process that
-holds the lock. A lock whose process has ended is taken over.
+holds the lock. A lock whose process has ended is taken over. This also applies
+to a lock folder from an older version.
 
 ## Commands
 
