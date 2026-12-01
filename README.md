@@ -52,7 +52,7 @@ Nothing here is tied to one machine. A value that depends on the machine, such a
 ### Install
 
 ```bash
-git clone https://github.com/athosmartinez/workbench.git
+git clone https://github.com/athosandrade/workbench.git
 cd workbench
 ./install.sh
 ```
