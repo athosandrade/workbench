@@ -36,7 +36,7 @@ The lines look like this:
 
 ```toml
 [output.post_process]
-command = "/path/to/terminal-tools/vox record"
+command = "/path/to/workbench/vox record"
 timeout_ms = 2000
 ```
 

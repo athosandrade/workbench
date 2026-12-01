@@ -1,9 +1,9 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/cover-dark.png">
-  <img src=".github/assets/cover-light.png" alt="terminal-tools: Small terminal tools for macOS and Linux" width="1280">
+  <img src=".github/assets/cover-light.png" alt="workbench: Small terminal tools for macOS and Linux" width="1280">
 </picture>
 
-# terminal-tools
+# workbench
 
 Small terminal tools for macOS and Linux, for people who work with Kubernetes, external displays, Bluetooth devices, dictation, or several GitHub and AI agent accounts.
 
@@ -52,8 +52,8 @@ Nothing here is tied to one machine. A value that depends on the machine, such a
 ### Install
 
 ```bash
-git clone https://github.com/athosmartinez/terminal-tools.git
-cd terminal-tools
+git clone https://github.com/athosmartinez/workbench.git
+cd workbench
 ./install.sh
 ```
 
