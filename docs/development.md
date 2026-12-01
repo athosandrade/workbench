@@ -235,8 +235,12 @@ Moving a window with the Accessibility API:
   existing entry, which moves to a backup first.
 - A running program can write `.claude.json` at any time. The merge works on a
   copy and renames it only when `cmp` finds the file unchanged, at most 3 times.
-- `aa_refresh` holds a lock folder with the PID of its owner. Exit 1 means that
-  the home is not ready. Exit 2 means that only the MCP servers are not merged;
+- `aa_refresh` holds a lock file with the PID of its owner. The shell creates it
+  with noclobber (`set -C`), because `mkdir` is not exclusive with uutils
+  coreutils. A lock whose owner has ended (`kill -0` says "No such process") is
+  taken over, and takeovers take turns through `.agent-account.lock.break`. A
+  lock without a PID, or with the PID of a live process of another user, is
+  never taken over. Exit 1 means that the home is not ready. Exit 2 means that only the MCP servers are not merged;
   the shim warns and continues. `check` only reads; `sync` changes the homes.
 - Never print a login file or an API key. The Codex token is decoded inside jq,
   and only the email, the account id and the plan leave it. The Cursor key goes
