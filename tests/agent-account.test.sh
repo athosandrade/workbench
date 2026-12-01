@@ -470,12 +470,105 @@ rm -f "$H/.agent-account.lock"
 mkdir "$H/.agent-account.lock"
 echo "$live" >"$H/.agent-account.lock/pid"
 # Skip the wait, but exercise every retry before the timeout.
-bash -c '. "$1"; sleep() { :; }; aa_lock "$2"' _ "$REPO/lib/agent-account.sh" "$H" >/dev/null 2>&1
+out=$(bash -c '. "$1"; sleep() { :; }; aa_lock "$2"' _ "$REPO/lib/agent-account.sh" "$H" 2>&1)
 check_eq "live folder lock: a second start times out" 1 $?
+check "live folder lock: the message names the owner" "held by pid $live" "$out"
 check_eq "live folder lock: the owner stays" "$live" "$(cat "$H/.agent-account.lock/pid" 2>/dev/null)"
 kill "$live" 2>/dev/null
 wait "$live" 2>/dev/null
 rm -rf "$H/.agent-account.lock"
+
+# A lock without a pid can belong to a live owner between its create and its
+# write: a second start waits until the timeout and never removes it.
+: >"$H/.agent-account.lock"
+out=$(bash -c '. "$1"; sleep() { :; }; aa_lock "$2"' _ "$REPO/lib/agent-account.sh" "$H" 2>&1)
+check_eq "lock without a pid: a second start times out" 1 $?
+check "lock without a pid: the message says the owner is unknown" "held by pid unknown" "$out"
+check_true "lock without a pid: the lock stays" test -e "$H/.agent-account.lock"
+rm -f "$H/.agent-account.lock"
+
+# The same after a takeover: the rm of the orphan lock lets a new start create
+# its lock, and it pauses before its pid write. The new lock stays.
+echo "$dead" >"$H/.agent-account.lock"
+rm -f "$WORK/removals"
+out=$(bash -c '. "$1"; sleep() { :; }; n=0 count=$3
+  rm() {
+    command rm "$@"
+    if [[ ${!#} == */.agent-account.lock ]]; then
+      n=$((n + 1))
+      echo "$n" >"$count"
+      if ((n == 1)); then : >"${!#}"; fi
+    fi
+  }
+  aa_lock "$2"' _ "$REPO/lib/agent-account.sh" "$H" "$WORK/removals" 2>&1)
+check_eq "new lock without a pid after a takeover: a second start times out" 1 $?
+check_eq "new lock without a pid after a takeover: only the orphan is removed" 1 \
+  "$(cat "$WORK/removals" 2>/dev/null)"
+check_true "new lock without a pid after a takeover: the new lock stays" test -e "$H/.agent-account.lock"
+rm -f "$H/.agent-account.lock" "$WORK/removals"
+
+# Two starts take over one orphan lock. A pauses between its last pid read and
+# its rm. B must wait for A: if B takes over too, the rm of A removes the lock
+# of B, and both hold it. Each holder keeps a noclobber marker for a moment.
+wait_for() { # test...: poll for up to 5 s
+  local n=0
+  while ! "$@" && ((n < 500)); do
+    sleep 0.01
+    n=$((n + 1))
+  done
+}
+echo "$dead" >"$H/.agent-account.lock"
+rm -f "$WORK"/race.*
+hold='if (set -C && : >"$2/marker") 2>/dev/null; then sleep 0.5; rm -f "$2/marker"
+  else echo overlap >>"$3/race.errors"; fi
+  aa_unlock "$2"'
+bash -c '. "$1"; work=$3
+  rm() {
+    if [[ ${!#} == */.agent-account.lock ]]; then
+      : >"$work/race.a-paused"
+      n=0
+      while [[ ! -e $work/race.go ]] && ((n < 500)); do sleep 0.01; n=$((n + 1)); done
+    fi
+    command rm "$@"
+  }
+  aa_lock "$2" || { echo "A: no lock" >>"$3/race.errors"; exit 1; }
+  unset -f rm
+  '"$hold" _ "$REPO/lib/agent-account.sh" "$H" "$WORK" &
+race_a=$!
+wait_for test -e "$WORK/race.a-paused"
+bash -c '. "$1"; work=$3
+  sleep() { : >"$work/race.b-waits"; command sleep "$@"; }
+  aa_lock "$2" || { echo "B: no lock" >>"$3/race.errors"; exit 1; }
+  unset -f sleep
+  '"$hold" _ "$REPO/lib/agent-account.sh" "$H" "$WORK" &
+race_b=$!
+wait_for test -e "$WORK/race.b-waits" -o -e "$H/marker"
+: >"$WORK/race.go"
+wait "$race_a"
+wait "$race_b"
+check_true "orphan lock, two takeovers: A paused before its rm" test -e "$WORK/race.a-paused"
+check_eq "orphan lock, two takeovers: one holder at a time" "" "$(cat "$WORK/race.errors" 2>/dev/null)"
+check_true "orphan lock, two takeovers: no lock is left" \
+  test ! -e "$H/.agent-account.lock" -a ! -e "$H/.agent-account.lock.break"
+rm -f "$WORK"/race.* "$H/marker"
+
+# A broken link at the lock path: the create fails, and the path does not
+# exist. The start stops with a message, and does not loop.
+ln -s "$WORK/nowhere" "$H/.agent-account.lock"
+bash -c '. "$1"; sleep() { :; }; aa_lock "$2"' _ "$REPO/lib/agent-account.sh" "$H" >"$WORK/link.out" 2>&1 &
+link_pid=$!
+wait_for eval '! kill -0 "$link_pid" 2>/dev/null'
+if kill -0 "$link_pid" 2>/dev/null; then
+  kill "$link_pid"
+  wait "$link_pid" 2>/dev/null
+  rc=loops
+else
+  wait "$link_pid"
+  rc=$?
+fi
+check_eq "broken link lock: the start stops" 1 "$rc"
+check "broken link lock: the message names the path" "cannot be created" "$(cat "$WORK/link.out")"
+rm -f "$H/.agent-account.lock" "$WORK/link.out"
 
 # Only one process at a time holds the lock. Each holder creates a marker with
 # noclobber and keeps it for a moment: an existing marker is a second holder.
@@ -492,6 +585,8 @@ for round in 1 2 3 4 5 6 7 8 9 10; do
   for pid in $pids; do wait "$pid"; done
 done
 check_eq "lock: one holder at a time" "" "$(cat "$WORK/lock-errors" 2>/dev/null)"
+check_true "lock: no lock is left" \
+  test ! -e "$WORK/lockhome/.agent-account.lock" -a ! -e "$WORK/lockhome/.agent-account.lock.break"
 
 # --- labels and tags --------------------------------------------------------------
 
