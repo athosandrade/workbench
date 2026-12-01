@@ -294,9 +294,10 @@ aa_claude_link_shared() {
 # a file with the pid of its owner. The shell creates it exclusively with
 # noclobber, without an external mkdir (macOS has no flock). A lock whose
 # owner is gone is taken over, including a lock folder of an older version.
-# Waits up to 10 s.
+# A lock without a pid can belong to a live owner between its create and its
+# write, so it is never taken over. Waits up to 10 s.
 aa_lock() { # home
-  local lock="$1/.agent-account.lock" pid="" cur="" owner="" tries=0 empty=0
+  local lock="$1/.agent-account.lock" pid="" cur="" owner="" tries=0
   while ! (set -C; printf "%s\n" "$$" >"$lock") 2>/dev/null; do
     # No lock there: its owner just removed it (try again), or the home is
     # not writable (fail now).
@@ -308,9 +309,7 @@ aa_lock() { # home
     owner=$lock
     [[ -d $lock ]] && owner=$lock/pid
     [[ -r $owner ]] && { IFS= read -r pid <"$owner"; } 2>/dev/null
-    if [[ -z $pid ]]; then empty=$((empty + 1)); else empty=0; fi
-    # No pid yet: the owner is between its create and its write; wait 2 s.
-    if [[ -n $pid ]] && ! kill -0 "$pid" 2>/dev/null || { [[ -z $pid ]] && ((empty >= 20)); }; then
+    if [[ -n $pid ]] && ! kill -0 "$pid" 2>/dev/null; then
       # The owner read above may have released the lock and exited since, and
       # a new owner may hold it now: remove it only when it still names that pid.
       cur=""
