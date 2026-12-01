@@ -294,6 +294,7 @@ aa_claude_link_shared() {
 # The C locale keeps that text in English.
 aa_pid_gone() { # pid
   local out
+  kill -0 "$1" 2>/dev/null && return 1
   out=$(LC_ALL=C; kill -0 "$1" 2>&1) && return 1
   [[ $out == *"No such process"* ]]
 }
