@@ -450,21 +450,48 @@ rm -rf "$HOME/.claude/newdir" "$H/newdir"
 true &
 dead=$!
 wait "$dead"
-mkdir "$H/.agent-account.lock"
-echo "$dead" >"$H/.agent-account.lock/pid"
+echo "$dead" >"$H/.agent-account.lock"
 out=$(claude 2>&1)
 check_eq "orphan lock: the start runs" 0 $?
 check "orphan lock: the real binary runs" "real-claude" "$out"
 check_true "orphan lock: no lock is left" test ! -e "$H/.agent-account.lock"
+mkdir "$H/.agent-account.lock"
+echo "$dead" >"$H/.agent-account.lock/pid"
+out=$(claude 2>&1)
+check_eq "orphan folder lock: the start runs" 0 $?
+check "orphan folder lock: the real binary runs" "real-claude" "$out"
+check_true "orphan folder lock: no lock is left" test ! -e "$H/.agent-account.lock"
 sleep 30 &
 live=$!
+echo "$live" >"$H/.agent-account.lock"
+(. "$REPO/lib/agent-account.sh" && aa_unlock "$H")
+check_true "unlock keeps a lock of another live pid" test -e "$H/.agent-account.lock"
+rm -f "$H/.agent-account.lock"
 mkdir "$H/.agent-account.lock"
 echo "$live" >"$H/.agent-account.lock/pid"
-(. "$REPO/lib/agent-account.sh" && aa_unlock "$H")
-check_true "unlock keeps a lock of another live pid" test -d "$H/.agent-account.lock"
+# Skip the wait, but exercise every retry before the timeout.
+bash -c '. "$1"; sleep() { :; }; aa_lock "$2"' _ "$REPO/lib/agent-account.sh" "$H" >/dev/null 2>&1
+check_eq "live folder lock: a second start times out" 1 $?
+check_eq "live folder lock: the owner stays" "$live" "$(cat "$H/.agent-account.lock/pid" 2>/dev/null)"
 kill "$live" 2>/dev/null
 wait "$live" 2>/dev/null
 rm -rf "$H/.agent-account.lock"
+
+# Only one process at a time holds the lock. Each holder creates a marker with
+# noclobber and keeps it for a moment: an existing marker is a second holder.
+mkdir "$WORK/lockhome"
+for round in 1 2 3 4 5 6 7 8 9 10; do
+  pids=""
+  for i in 1 2 3 4; do
+    bash -c '. "$1" && aa_lock "$2" || { echo "no lock" >>"$3"; exit 1; }
+      if (set -C && : >"$2/marker") 2>/dev/null; then sleep 0.02; rm -f "$2/marker"
+      else echo overlap >>"$3"; fi
+      aa_unlock "$2"' _ "$REPO/lib/agent-account.sh" "$WORK/lockhome" "$WORK/lock-errors" &
+    pids="$pids $!"
+  done
+  for pid in $pids; do wait "$pid"; done
+done
+check_eq "lock: one holder at a time" "" "$(cat "$WORK/lock-errors" 2>/dev/null)"
 
 # --- labels and tags --------------------------------------------------------------
 
