@@ -104,7 +104,13 @@ Starts of the same Claude Code or Codex account take turns. They use a lock
 file, `.agent-account.lock`, in the home. A start waits up to about
 10 seconds, and then it stops with an error. The message names the process that
 holds the lock. A lock whose process has ended is taken over. This also applies
-to a lock folder from an older version.
+to a lock folder from an older version. A lock with no process in it is never
+taken over: the start waits, and the message says `pid unknown`.
+
+Takeovers take turns through a second file, `.agent-account.lock.break`. A
+start that stops in the middle of a takeover can leave this file. The next
+takeover then waits, and the message names both files. If no start runs, remove
+both files.
 
 ## Commands
 
