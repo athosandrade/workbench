@@ -308,7 +308,7 @@ aa_pid_gone() { # pid
 # noclobber file, so that no other takeover removes the lock between the last
 # pid read and the removal. Waits up to 10 s.
 aa_lock() { # home
-  local lock="$1/.agent-account.lock" pid="" cur="" owner="" tries=0
+  local lock="$1/.agent-account.lock" pid="" cur="" owner="" tries=0 stuck="" held=""
   local takeover="$1/.agent-account.lock.break"
   while ! (set -C; printf "%s\n" "$$" >"$lock") 2>/dev/null; do
     # No lock there: its owner just removed it (try again), the home is not
@@ -327,7 +327,7 @@ aa_lock() { # home
     owner=$lock
     [[ -d $lock ]] && owner=$lock/pid
     [[ -r $owner ]] && { IFS= read -r pid <"$owner"; } 2>/dev/null
-    if [[ -n $pid ]] && aa_pid_gone "$pid" &&
+    if [[ -n $pid && $pid != "$stuck" ]] && aa_pid_gone "$pid" &&
       (set -C; printf "%s\n" "$$" >"$takeover") 2>/dev/null; then
       # The owner read above may have released the lock and exited since, and
       # a new owner may hold it now: remove it only when it still names that
@@ -337,18 +337,24 @@ aa_lock() { # home
       owner=$lock
       [[ -d $lock ]] && owner=$lock/pid
       [[ -r $owner ]] && { IFS= read -r cur <"$owner"; } 2>/dev/null
-      [[ $cur == "$pid" ]] && rm -rf "$lock"
+      # A lock that rm cannot remove (no permission) is waited for like a
+      # held lock, with no new rm while it names the same pid, so that the
+      # start ends at the usual timeout.
+      stuck=""
+      [[ $cur == "$pid" ]] && ! rm -rf "$lock" 2>/dev/null && stuck=$pid
       rm -f "$takeover"
-      continue
+      [[ -n $stuck ]] || continue
     fi
     tries=$((tries + 1))
     if ((tries > 100)); then
+      held="is held by pid ${pid:-unknown}"
+      [[ -n $stuck && $stuck == "$pid" ]] && held="names pid $pid, which has ended, but it cannot be removed"
       # A takeover that died between its create and its rm leaves $takeover.
       # Its removal could race with a live takeover, so only the user removes it.
       if [[ -e $takeover || -L $takeover ]]; then
-        aa_say "$lock is held by pid ${pid:-unknown}, and a takeover left $takeover; if no agent-account or agent start runs, remove both"
+        aa_say "$lock $held, and a takeover left $takeover; if no agent-account or agent start runs, remove both"
       else
-        aa_say "$lock is held by pid ${pid:-unknown}; if no agent-account or agent start runs, remove it"
+        aa_say "$lock $held; if no agent-account or agent start runs, remove it"
       fi
       return 1
     fi
