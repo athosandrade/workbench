@@ -570,6 +570,52 @@ check_eq "broken link lock: the start stops" 1 "$rc"
 check "broken link lock: the message names the path" "cannot be created" "$(cat "$WORK/link.out")"
 rm -f "$H/.agent-account.lock" "$WORK/link.out"
 
+# An orphan lock and a takeover file left by a start that died in its
+# takeover: the start times out, the message names both paths, and both stay.
+echo "$dead" >"$H/.agent-account.lock"
+echo "$dead" >"$H/.agent-account.lock.break"
+out=$(bash -c '. "$1"; sleep() { :; }; aa_lock "$2"' _ "$REPO/lib/agent-account.sh" "$H" 2>&1)
+check_eq "orphan lock and takeover file: a second start times out" 1 $?
+check "orphan lock and takeover file: the message names the lock" "$H/.agent-account.lock " "$out"
+check "orphan lock and takeover file: the message names the takeover file" \
+  "left $H/.agent-account.lock.break; " "$out"
+check_true "orphan lock and takeover file: both stay" \
+  test -e "$H/.agent-account.lock" -a -e "$H/.agent-account.lock.break"
+rm -f "$H/.agent-account.lock" "$H/.agent-account.lock.break"
+
+# A lock of a live process of another user: kill -0 fails with EPERM, and the
+# lock is not taken over. Pid 1 belongs to root (as root, kill -0 succeeds).
+echo 1 >"$H/.agent-account.lock"
+out=$(bash -c '. "$1"; sleep() { :; }; aa_lock "$2"' _ "$REPO/lib/agent-account.sh" "$H" 2>&1)
+check_eq "lock of another user: a second start times out" 1 $?
+check "lock of another user: the message names the owner" "held by pid 1;" "$out"
+check_eq "lock of another user: the lock stays" 1 "$(cat "$H/.agent-account.lock" 2>/dev/null)"
+rm -f "$H/.agent-account.lock"
+
+# An orphan lock folder that rm cannot remove (no write permission): the start
+# stops at the timeout with a message, and does not loop. Root can remove it.
+if [[ $(id -u) != 0 ]]; then
+  mkdir "$H/.agent-account.lock"
+  echo "$dead" >"$H/.agent-account.lock/pid"
+  chmod 500 "$H/.agent-account.lock"
+  bash -c '. "$1"; sleep() { :; }; aa_lock "$2"' _ "$REPO/lib/agent-account.sh" "$H" >"$WORK/stuck.out" 2>&1 &
+  stuck_pid=$!
+  wait_for eval '! kill -0 "$stuck_pid" 2>/dev/null'
+  if kill -0 "$stuck_pid" 2>/dev/null; then
+    kill "$stuck_pid"
+    wait "$stuck_pid" 2>/dev/null
+    rc=loops
+  else
+    wait "$stuck_pid"
+    rc=$?
+  fi
+  check_eq "unremovable orphan lock: the start stops" 1 "$rc"
+  check "unremovable orphan lock: the message says why" "cannot be removed" "$(cat "$WORK/stuck.out")"
+  check_true "unremovable orphan lock: no takeover file is left" test ! -e "$H/.agent-account.lock.break"
+  chmod 700 "$H/.agent-account.lock"
+  rm -rf "$H/.agent-account.lock" "$WORK/stuck.out"
+fi
+
 # Only one process at a time holds the lock. Each holder creates a marker with
 # noclobber and keeps it for a moment: an existing marker is a second holder.
 mkdir "$WORK/lockhome"
