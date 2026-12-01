@@ -1,0 +1,306 @@
+#!/usr/bin/env zsh
+#
+# logs — follow Kubernetes workload logs interactively (fzf + kubectl)
+#
+#   logs                 interactive picker: deployments/statefulsets/daemonsets
+#   logs <query>         1 match → follow immediately; several → pre-filtered picker
+#   logs -n <N> [query]  initial history lines (default 100)
+#   logs -p [query]      logs of a pod's PREVIOUS container (CrashLoop), no follow
+#   logs -h | --help     help
+#
+# Picker: Enter follow · Ctrl-P pod view · Ctrl-F follow by IP · Esc quit
+# Following: reconnects on its own when the stream dies; Ctrl-C quits.
+#
+# Depends on: kubectl, fzf (brew). Shared code: lib/kubetui.zsh.
+
+emulate -L zsh
+setopt no_nomatch
+
+SELF=${0:A}
+source ${0:A:h}/lib/kubetui.zsh
+
+need kubectl "install kubectl first"
+need fzf "brew install fzf"
+
+usage() {
+  cat <<'EOF'
+logs — follow Kubernetes workload logs interactively
+
+USAGE
+  logs                 interactive picker (arrows, type to filter)
+  logs <query>         1 match → follow immediately; several → pre-filtered picker
+  logs <ip>            resolve a pod, service, node or ingress IP and follow it
+  logs -n <N> [query]  initial history lines (default 100)
+  logs -p [query]      logs of a pod's PREVIOUS container (CrashLoop), no follow
+  logs -h | --help     this help
+
+PICKER
+  ↑/↓ move · type filter · Enter follow · Ctrl-P pods · Ctrl-F ip · Ctrl-N ns · Ctrl-T sort · Esc
+  Ctrl-N scopes to one namespace; Ctrl-T cycles sort (name / ns / unready first).
+  The list auto-refreshes every LOGS_REFRESH seconds (default 5; 0 disables).
+
+FOLLOWING
+  All pods of the workload, each line prefixed with the pod name (one color per pod).
+  If the stream dies (deploy, restart), it reconnects on its own. Ctrl-C quits.
+  Always uses the current kubectl context.
+
+IP LOOKUP
+  logs <ip>            node IP opens the pod picker pre-filtered by that node;
+                       pod IP follows that pod; service IP opens its backend
+                       pods. Works with -n, and with -p when the address
+                       resolves to a pod.
+                       Order is node > pod > service > ingress: a hostNetwork
+                       pod only borrows its node's address, so a node IP
+                       answers with the node.
+                       A LoadBalancer address normally sits on the service in
+                       front of the ingress controller as well as on every
+                       ingress behind it, so it resolves to that service; an
+                       ingress IP no service shares is identified only.
+                       Ctrl-P in the picker already filters by pod IP; Ctrl-F
+                       is what resolves service, node and ingress addresses.
+EOF
+}
+
+# ── keybindings help (shown by pressing ? in the picker) ─────────────────────
+keys() {
+  { print -P "%B%F{cyan}logs — keys%f%b"
+    print
+    print    "  ↑ / ↓        move                 type       filter"
+    print    "  Enter        follow logs          Ctrl-P     pod view"
+    print    "  Ctrl-F       follow by IP         Ctrl-N     namespace filter"
+    print    "  Ctrl-T       cycle sort - name/ns/unready"
+    print    "  ?            help                 Esc        quit"
+    print
+    print -P "%F{cyan}The workload list auto-refreshes every ${LOGS_REFRESH:-5}s (set LOGS_REFRESH; 0 disables).%f"
+    print -P "%F{cyan}Following: all pods of the workload, one color per pod; auto-reconnect.%f"
+    print -P "%F{cyan}Ctrl-C stops following. Every follow prints the real \$ kubectl logs -f command.%f"
+    print
+    print    "(press q to return to the picker)"
+  } | page
+}
+
+# ── picker state (namespace filter + sort) ───────────────────────────────────
+# Header for the workload picker: keybar + ns/sort status (line 1), column
+# labels (line 2). Reads $LOGS_STATE. Paren-free (fzf change-header argument).
+logs_header() {
+  local C=$'\033[36m' D=$'\033[38;5;243m' B=$'\033[1m' R=$'\033[0m' ns sort
+  ns=$(cat $LOGS_STATE/ns 2>/dev/null); sort=$(cat $LOGS_STATE/sort 2>/dev/null)
+  local bar="${C}Enter$R$D follow$R  ${C}^P$R$D pods$R  ${C}^F$R$D ip$R  ${C}^N$R$D ns$R  ${C}^T$R$D sort$R  ${D}? help$R  ${D}Esc$R"
+  bar+="   ${D}ns:$R ${ns:-all}   ${D}sort:$R ${sort:-name}"
+  printf '%s\n%s' "$bar" "$(printf "$B%-20s  %-36s  %-7s  %-7s$R" NAMESPACE WORKLOAD KIND READY)"
+}
+
+# Workloads plus standalone Jobs — everything with pods whose logs can be followed.
+log_rows() { { collect_workloads; collect_jobs } | sort -t$'\t' -k1,1 -k2,2 }
+
+# Workload rows honoring the namespace filter + sort in $LOGS_STATE.
+fzf_src() {
+  local nsf srt rows
+  nsf=$(cat $LOGS_STATE/ns 2>/dev/null); srt=$(cat $LOGS_STATE/sort 2>/dev/null)
+  rows=$(log_rows)
+  [[ -n $nsf ]] && rows=$(print -r -- "$rows" | awk -F'\t' -v n="$nsf" '$1==n')
+  case $srt in
+    ns)      rows=$(print -r -- "$rows" | sort -t$'\t' -k1,1 -k2,2) ;;
+    unready) rows=$(print -r -- "$rows" | awk -F'\t' '{split($4,r,"/"); print (r[1]+0<r[2]+0 || $4 ~ /^(failed|retry|pending)/ ? 0 : 1)"\t"$0}' | sort -k1,1 | cut -f2-) ;;
+    *)       rows=$(print -r -- "$rows" | sort -t$'\t' -k2,2) ;;
+  esac
+  print -r -- "$rows" | to_fzf_lines
+}
+
+# Namespace picker → writes $LOGS_STATE/ns (empty = all). Runs under fzf execute.
+pick_ns() {
+  local pick
+  pick=$( { print all; kubectl get ns --no-headers -o custom-columns=N:.metadata.name 2>/dev/null } \
+    | fzf --prompt='namespace> ' --layout=reverse --height=40% ) || return
+  [[ -z $pick ]] && return
+  [[ $pick == all ]] && : > $LOGS_STATE/ns || print -r -- $pick > $LOGS_STATE/ns
+}
+
+# Cycle sort name→ns→unready; print the fzf actions to refresh header + list.
+cycle_sort() {
+  local s=$(cat $LOGS_STATE/sort 2>/dev/null)
+  case $s in name) s=ns;; ns) s=unready;; *) s=name;; esac
+  print -r -- $s > $LOGS_STATE/sort
+  printf 'change-header(%s)+reload(%s --fzf-src)' "$(logs_header)" "$SELF"
+}
+
+sync_hdr() { printf 'change-header(%s)+reload(%s --fzf-src)' "$(logs_header)" "$SELF" }
+
+# do_preview with a short-lived cache, so the auto-refresh reload doesn't re-run
+# kubectl (and repaint the right pane) every cycle. TTL LOGS_PREVIEW_TTL sec
+# (default 20). Cache lives in the session state dir and dies with it.
+cached_preview() {
+  if [[ -n $LOGS_STATE && -d $LOGS_STATE ]]; then
+    local cf=$LOGS_STATE/pv.${1:-x}.${2:-x}.${3:-x} mt=0
+    [[ -f $cf ]] && mt=$(mtime $cf)
+    if (( $(date +%s) - mt < ${LOGS_PREVIEW_TTL:-20} )); then cat $cf; return; fi
+    do_preview "$@" | tee $cf.$$ >/dev/null && mv $cf.$$ $cf && cat $cf
+  else
+    do_preview "$@"
+  fi
+}
+
+direct() {
+  local q=$1 all rows
+  all=$(log_rows)
+  [[ -z $all ]] && die "no workloads found — is the cluster reachable? (context: $(kubectl config current-context 2>/dev/null))"
+  rows=$(print -r -- $all | awk -F'\t' -v q="${q:l}" \
+    'index(tolower($1), q) || index(tolower($2), q)')
+  [[ -z $rows ]] && die "no workload matches \"$q\""
+  if (( $(print -r -- $rows | grep -c '') == 1 )); then
+    local ns name kind ready
+    IFS=$'\t' read -r ns name kind ready <<< $rows
+    follow_workload $ns $kind $name $TAIL
+  else
+    interactive $q
+  fi
+}
+
+# Resolves an IP to its owner and acts on it: a node IP opens the pod picker
+# pre-filtered by that node, a pod IP follows that pod, a service IP opens its
+# backend pods, an ingress IP identifies itself only. The resolution line prints
+# first, so the answer to "who is this?" stays visible above the stream.
+follow_by_ip() {
+  local ip=$1 index rows first rest also where type ns kind name extra sel
+  # An empty index is never a real cluster: every cluster has at least node
+  # addresses. Telling that apart from a genuine miss saves debugging the wrong
+  # thing when the context is broken or the credentials expired.
+  index=$(ip_index)
+  [[ -z $index ]] && die "no IPs found — is the cluster reachable? (context: $(kubectl config current-context 2>/dev/null))"
+  rows=$(print -r -- "$index" | ip_lookup $ip) || die "no resource with IP $ip"
+  first=$(head -1 <<< $rows)
+  local _
+  IFS=$'\t' read -r _ type ns kind name extra <<< $first
+
+  [[ $ns == - ]] && where=$name || where=$ns/$name
+  print -P "%B%F{cyan}→%f%b $ip = $type $where"
+  rest=$(sed -n '2,$p' <<< $rows)
+  if [[ -n $rest ]]; then
+    # A LoadBalancer address is shared by the Service and every Ingress behind
+    # it — hundreds of names on a busy cluster. Past a handful, counts per type
+    # say the same thing in one short line and keep the → line readable.
+    also=$(print -r -- "$rest" | awk -F'\t' -v max=3 '
+      function plural(t) { return (t == "ingress") ? t "es" : t "s" }
+      { n++
+        row[n] = $2 " " ($3 == "-" ? $5 : $3 "/" $5)
+        if (!($2 in cnt)) order[++kinds] = $2
+        cnt[$2]++ }
+      END {
+        if (n <= max) { for (i = 1; i <= n; i++) printf "%s%s", (i > 1 ? ", " : ""), row[i]; exit }
+        for (i = 1; i <= kinds; i++) {
+          t = order[i]
+          printf "%s%d %s", (i > 1 ? ", " : ""), cnt[t], (cnt[t] == 1 ? t : plural(t))
+        }
+      }')
+    print -P "%F{243}  also: $also%f"
+  fi
+
+  case $type in
+    pod)
+      if (( PREV )); then
+        show_cmd kubectl logs -n $ns $name -p --prefix --all-containers --tail=$TAIL
+        kubectl logs -n $ns $name -p --prefix --all-containers --tail=$TAIL 2>&1 | colorize
+        (( $pipestatus[1] != 0 )) && print -P "%F{yellow}no previous container — pod never restarted?%f"
+      else
+        follow_pod $ns $name $TAIL
+      fi ;;
+    svc)
+      (( PREV )) && die "-p needs a pod IP — $ip belongs to service $where"
+      sel=$(svc_selector $ns $name)
+      [[ -z $sel ]] && die "service $where has no selector — nothing to follow"
+      pods_picker "" follow $ns $sel ;;
+    node)
+      (( PREV )) && die "-p needs a pod IP — $ip belongs to node $name"
+      pods_picker "$name" follow ;;
+    ingress)
+      print -P "%F{yellow}$ip is the external IP of ingress $where — no app logs behind it.%f"
+      print -P "%F{243}Follow the workload its rules point to, or press Tab to the ips view in kube.%f" ;;
+  esac
+}
+
+interactive() {
+  local query=$1
+  # Picker state (namespace filter + sort), read by --fzf-src and the header;
+  # exported so the fzf-spawned child dispatches (--pick-ns, --sync, …) see it.
+  LOGS_STATE=$(mktemp -d) || die "mktemp failed"
+  export LOGS_STATE
+  : > $LOGS_STATE/ns
+  print -r -- name > $LOGS_STATE/sort
+  trap 'rm -rf $LOGS_STATE' EXIT
+
+  local input; input=$($SELF --fzf-src)
+  [[ -z $input ]] && die "no workloads found — is the cluster reachable? (context: $(kubectl config current-context 2>/dev/null))"
+
+  # Auto-refresh: ON by default; LOGS_REFRESH seconds (0 disables). fzf reloads
+  # the workload list in place (load→reload loop), keeping the query and cursor.
+  local -i refresh=${LOGS_REFRESH:-5}
+  local -a rbind
+  (( refresh > 0 )) && rbind=(--bind="load:reload:sleep $refresh; $SELF --fzf-src")
+
+  local out key sel
+  out=$(print -r -- "$input" | fzf --ansi --delimiter="$DELIM" --with-nth=1 \
+    --query="$query" --expect=ctrl-p,ctrl-f \
+    --prompt='logs> ' --layout=reverse --info=inline --pointer='▸' \
+    --header="$(logs_header)" \
+    --bind="?:execute($SELF --keys)" \
+    --bind="ctrl-n:execute($SELF --pick-ns)+transform($SELF --sync)" \
+    --bind="ctrl-t:transform($SELF --cycle-sort)" \
+    "${rbind[@]}" \
+    --preview="$SELF --preview {2} {3} {4}" \
+    --preview-window='right,45%,wrap') || return 0
+
+  key=$(head -1 <<< $out)
+  sel=$(sed -n 2p <<< $out)
+
+  local _ ns kind name
+  [[ -n $sel ]] && IFS=$DELIM read -r _ ns kind name <<< $sel
+
+  if [[ $key == ctrl-p ]]; then
+    pods_picker "${ns:+$ns }" follow
+    return
+  fi
+  if [[ $key == ctrl-f ]]; then
+    local ip
+    print -n "ip> "
+    read ip </dev/tty
+    [[ -z $ip ]] && return 0
+    is_ipv4 $ip || die "not an IPv4 address: $ip"
+    follow_by_ip $ip
+    return
+  fi
+  [[ -z $sel ]] && return 0
+  follow_workload $ns $kind $name $TAIL
+}
+
+# ── dispatch ─────────────────────────────────────────────────────────────────
+PREV=0
+POS=()
+while (( $# )); do
+  case $1 in
+    --preview)      shift; cached_preview "$@"; exit 0 ;;
+    --preview-pod)  shift; do_preview_pod "$@"; exit 0 ;;
+    --keys)         keys; exit 0 ;;
+    --fzf-src)      fzf_src; exit 0 ;;
+    --pick-ns)      pick_ns; exit 0 ;;
+    --cycle-sort)   cycle_sort; exit 0 ;;
+    --sync)         sync_hdr; exit 0 ;;
+    --list)         log_rows; exit 0 ;;
+    -n)             shift; [[ ${1:-} == <-> ]] || die "-n requires a number"; TAIL=$1 ;;
+    -p)             PREV=1 ;;
+    -h|--help)      usage; exit 0 ;;
+    -*)             die "unknown flag: $1 (see logs -h)" ;;
+    *)              POS+=("$1") ;;
+  esac
+  shift
+done
+
+q=${POS[1]:-}
+if is_ipv4 "$q"; then
+  follow_by_ip $q
+elif (( PREV )); then
+  pods_picker "$q" previous
+elif [[ -z $q ]]; then
+  interactive ""
+else
+  direct "$q"
+fi

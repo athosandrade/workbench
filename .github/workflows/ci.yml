@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# The tests use fakes: no display, Bluetooth device, login, keychain or cluster.
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Syntax of the zsh scripts
+        run: for f in kube logs ports monitor vox battery lib/*.zsh; do zsh -n "$f"; done
+      - name: Syntax of the bash scripts
+        run: for f in agent-account agent-shim gh-shim install.sh lib/*.sh tests/*.sh; do /bin/bash -n "$f"; done
+      - name: agent-account
+        run: bash tests/agent-account.test.sh
+      - name: gh-shim
+        run: bash tests/gh-shim.test.sh
+      - name: monitor (Swift)
+        run: bash tests/monitor.test.sh
+      - name: battery (Swift)
+        run: bash tests/battery.test.sh
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Syntax of the bash scripts
+        run: for f in agent-account agent-shim gh-shim monitor-linux install.sh lib/*.sh tests/*.sh; do bash -n "$f"; done
+      - name: agent-account
+        run: bash tests/agent-account.test.sh
+      - name: gh-shim
+        run: bash tests/gh-shim.test.sh
+      # It needs bash 4, and macOS has bash 3.2.
+      - name: monitor-linux
+        run: bash tests/monitor-linux.test.sh
