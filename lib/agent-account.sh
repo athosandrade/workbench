@@ -302,10 +302,16 @@ aa_lock() { # home
   local lock="$1/.agent-account.lock" pid="" cur="" owner="" tries=0
   local takeover="$1/.agent-account.lock.break"
   while ! (set -C; printf "%s\n" "$$" >"$lock") 2>/dev/null; do
-    # No lock there: its owner just removed it (try again), or the home is
-    # not writable (fail now).
+    # No lock there: its owner just removed it (try again), the home is not
+    # writable (fail now), or the path cannot be created, for example a
+    # broken link (fail after the usual number of tries, with no wait).
     if [[ ! -e $lock ]]; then
       [[ -w $1 ]] || return 1
+      tries=$((tries + 1))
+      if ((tries > 100)); then
+        aa_say "$lock cannot be created; if it is a broken link, remove it"
+        return 1
+      fi
       continue
     fi
     pid=""
