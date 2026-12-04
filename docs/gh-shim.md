@@ -22,16 +22,20 @@ The first rule that matches decides:
 2. `GH_ACCOUNT=<login>` selects that account.
 3. The command names an owner:
    - `-R/--repo <owner>/<repo>` (also `host/owner/repo` and a URL);
-   - `gh repo <command> <owner>/<repo>` (clone, view, fork and others);
+   - `GH_REPO`, which `gh` reads when there is no `-R`;
    - `gh api repos/<owner>/…` or `gh api orgs/<owner>/…` (also with a leading
      `/`);
-   - a `github.com` URL as an argument, for example
-     `gh pr view https://github.com/<owner>/<repo>/pull/1`. The value of a text
-     flag (`--body`, `--title`, `--field` and others) does not count.
+   - the first argument after the command words (`pr view`, `repo clone`,
+     `browse`): a `github.com` URL, for example
+     `gh pr view https://github.com/<owner>/<repo>/pull/1`, or
+     `<owner>/<repo>` for `gh repo <command>`. A URL in a later argument, or in
+     the value of a text flag (`--body`, `--comment`, `--notes` and others),
+     does not count.
 
    The shim takes the logins from the config file. If the file has no login for
    that owner, it uses the active account, **not** the repository of the current
-   folder.
+   folder. When `-R`, `GH_REPO` or `gh api --hostname` names a host other than
+   `github.com`, the shim does nothing.
 4. Inside a git work tree, the owner of the `origin` remote, with the logins
    from the config file. If the remote is not on `github.com`, or the file has
    no login for it, the shim uses

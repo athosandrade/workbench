@@ -13,10 +13,12 @@
 #   1. GH_TOKEN or GITHUB_TOKEN is set, the command is "gh auth ...", or
 #      GH_HOST names another host: the shim does nothing.
 #   2. GH_ACCOUNT=<login>: that account.
-#   3. The command names an owner: -R/--repo <owner>/<repo>,
-#      "gh repo <command> <owner>/<repo>", "gh api repos/<owner>/..." (or
-#      orgs/<owner>/...), or a github.com URL argument. The logins come from
-#      the conf; with none there, the active account.
+#   3. The command names an owner: -R/--repo <owner>/<repo>, GH_REPO,
+#      "gh api repos/<owner>/..." (or orgs/<owner>/...), or the first argument
+#      after the command words: a github.com URL, or <owner>/<repo> for
+#      "gh repo <command>". The logins come from the conf; with none there,
+#      the active account. A host other than github.com (in -R, GH_REPO or
+#      gh api --hostname): the shim does nothing.
 #   4. Inside a git work tree: the owner of the origin remote, with the logins
 #      from the conf. With no owner or no login there:
 #      git config credential.https://github.com.username.
@@ -35,6 +37,17 @@
 set -uo pipefail
 
 CONF=${GH_SHIM_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/terminal-tools/gh-shim.conf}
+
+# -ef skips links to this file, but two copies of the shim on PATH would exec
+# each other. A depth counter in the environment stops that loop. A gh call
+# from inside gh (an alias or an extension) adds only one level.
+depth=${GH_SHIM_DEPTH:-0}
+case $depth in '' | *[!0-9]* | ?????*) depth=0 ;; esac
+if ((10#$depth >= 8)); then
+  echo "gh-shim: gh runs the shim again and again; remove the extra copies of gh-shim from PATH" >&2
+  exit 127
+fi
+export GH_SHIM_DEPTH=$((10#$depth + 1))
 
 find_real_gh() {
   if [[ -n ${GH_SHIM_REAL:-} ]]; then
@@ -89,16 +102,25 @@ valid_owner() {
   echo "$1"
 }
 
-# The owner in a -R/--repo value: owner/repo, host/owner/repo or a URL.
+# The owner in a repository selector: owner/repo, host/owner/repo or a URL.
+# Exit 2: the selector names a host other than github.com.
 repo_owner() {
+  url_owner "$1" && return
   local value=${1%.git}
   value=${value#*://}
   local IFS=/
+  set -f
   # shellcheck disable=SC2206
   local parts=($value)
+  set +f
   case ${#parts[@]} in
     2) valid_owner "${parts[0]}" ;;
-    3) valid_owner "${parts[1]}" ;;
+    3)
+      case ${parts[0]} in
+        github.com | www.github.com) valid_owner "${parts[1]}" ;;
+        *) return 2 ;;
+      esac
+      ;;
     *) return 1 ;;
   esac
 }
@@ -118,13 +140,22 @@ url_owner() {
 }
 
 # The owner in the endpoint of "gh api": repos/<owner>/... or orgs/<owner>/...
+# Exit 2: --hostname names a host other than github.com.
 api_owner() {
   local i=1 arg endpoint=""
   while ((i < ${#ARGS[@]})); do
     arg=${ARGS[i]}
     case $arg in
+      --hostname)
+        [[ ${ARGS[i + 1]:-} == github.com ]] || return 2
+        i=$((i + 2))
+        continue
+        ;;
+      --hostname=*)
+        [[ ${arg#--hostname=} == github.com ]] || return 2
+        ;;
       -X | --method | -H | --header | -f | --raw-field | -F | --field | \
-        --input | -q | --jq | -t | --template | --cache | -p | --preview | --hostname)
+        --input | -q | --jq | -t | --template | --cache | -p | --preview)
         i=$((i + 2))
         continue
         ;;
@@ -150,11 +181,31 @@ api_owner() {
   valid_owner "${endpoint%%/*}"
 }
 
-# The owner that the command names, if any.
+# Flags whose value is text or data, never a repository: the scans below skip
+# the value. Short flags with another meaning in some command (-s, -d, -c, -n,
+# -w) are not here.
+is_value_flag() {
+  case $1 in
+    -b | --body | -t | --title | -m | --message | -F | --body-file | -f | --field | \
+      --raw-field | -q | --jq | -T | --template | -H | --header | --comment | --notes | \
+      --subject | --description | --json | -L | --limit | --state | --label | --author | \
+      --assignee | --base | --head | --search | --branch)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+# The owner that the command names, if any. Exit 2: the command names a host
+# other than github.com.
 command_owner() {
-  local i=0 arg
+  local i=0 arg selector="" words=0
   while ((i < ${#ARGS[@]})); do
     arg=${ARGS[i]}
+    if is_value_flag "$arg"; then
+      i=$((i + 2))
+      continue
+    fi
     case $arg in
       -R | --repo)
         repo_owner "${ARGS[i + 1]:-}"
@@ -172,34 +223,53 @@ command_owner() {
     esac
     i=$((i + 1))
   done
-  # "gh repo <command> <owner>/<repo>" (clone, view, fork...) names the
-  # repository right after the command, without -R.
-  if [[ ${ARGS[0]:-} == repo && ${#ARGS[@]} -ge 3 ]]; then
-    arg=${ARGS[2]}
-    if [[ $arg != -* && $arg == */* ]]; then
-      repo_owner "$arg"
-      return
-    fi
+  # gh reads the repository from GH_REPO when there is no -R.
+  if [[ -n ${GH_REPO:-} ]]; then
+    repo_owner "$GH_REPO"
+    return
   fi
   if [[ ${ARGS[0]:-} == api ]]; then
     api_owner
     return
   fi
-  # A github.com URL argument (gh pr view https://github.com/o/r/pull/1).
-  # The value of a text flag is skipped: a body can hold any URL.
+  # The selector: the first argument after the command words (at most two
+  # lowercase words, as in "pr view" or "browse") that is not a flag or a flag
+  # value. "gh pr view https://github.com/o/r/pull/1" and
+  # "gh repo clone o/r" name the repository there; a URL in a later argument
+  # (a comment, notes) does not count.
   i=0
   while ((i < ${#ARGS[@]})); do
     arg=${ARGS[i]}
+    if is_value_flag "$arg"; then
+      i=$((i + 2))
+      continue
+    fi
     case $arg in
-      -b | --body | -t | --title | -m | --message | -F | --body-file | \
-        -f | --field | --raw-field | -q | --jq | -T | --template)
-        i=$((i + 2))
-        continue
+      --) break ;;
+      -*) ;;
+      *)
+        if ((words < 2)); then
+          case $arg in
+            *[!a-z-]*) ;;
+            *)
+              words=$((words + 1))
+              i=$((i + 1))
+              continue
+              ;;
+          esac
+        fi
+        selector=$arg
+        break
         ;;
     esac
-    url_owner "$arg" && return
     i=$((i + 1))
   done
+  [[ -n $selector ]] || return 1
+  url_owner "$selector" && return
+  if [[ ${ARGS[0]:-} == repo && $selector == */* ]]; then
+    repo_owner "$selector"
+    return
+  fi
   return 1
 }
 
@@ -221,6 +291,7 @@ logins_for_owner() {
   shopt -s nocasematch
   set -f
   while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%$'\r'}
     line=${line%%#*}
     # shellcheck disable=SC2206
     fields=($line)
@@ -242,10 +313,17 @@ logins_for_owner() {
 
 account=""
 reason=""
+owner=""
+owner_status=1
+if [[ -z ${GH_ACCOUNT:-} ]]; then
+  owner=$(command_owner)
+  owner_status=$?
+  ((owner_status == 2)) && passthrough "another host in the command or GH_REPO"
+fi
 if [[ -n ${GH_ACCOUNT:-} ]]; then
   CANDIDATES=("$GH_ACCOUNT")
   reason="GH_ACCOUNT"
-elif owner=$(command_owner); then
+elif ((owner_status == 0)); then
   logins_for_owner "$owner"
   reason="owner $owner in the command"
   ((${#CANDIDATES[@]} > 0)) || passthrough "active account (no login in the conf for $owner)"
