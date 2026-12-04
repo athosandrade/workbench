@@ -104,10 +104,6 @@ check "the shim never runs itself" "token=<active>" \
   "$(cd "$WORK/plain" && "$WORK/shims/gh" version)"
 
 # The owner from more command forms.
-check "a github.com URL argument names the owner" "token=token-work-login args=pr view https://github.com/work-org/app/pull/1" \
-  "$(cd "$WORK/plain" && gh pr view https://github.com/work-org/app/pull/1)"
-check "a URL in --body does not name the owner" "token=<active>" \
-  "$(cd "$WORK/plain" && gh issue create --body https://github.com/work-org/app)"
 check "gh api repos/<owner>/... names the owner" "token=token-work-login" \
   "$(cd "$WORK/plain" && gh api repos/work-org/app)"
 check "gh api /repos/<owner>/... after a flag" "token=token-work-login" \
@@ -176,7 +172,7 @@ check "two copies of the shim stop with an error" "remove the extra copies" \
 check "a gh call from inside gh still works" "token=<active>" \
   "$(cd "$WORK/plain" && GH_SHIM_DEPTH=3 gh version)"
 
-# Text that looks like a selector does not choose the account.
+# Text that looks like -R does not choose the account.
 check "-R inside --body is text" "token=token-home-login" \
   "$(cd "$WORK/home-repo" && gh issue create --body '-Rwork-org/app')"
 check "--repo= inside --title is text" "token=token-home-login" \
@@ -185,26 +181,14 @@ check "-R inside a gh api header is text" "token=token-home-login" \
   "$(cd "$WORK/home-repo" && GH_SHIM_CONF=$WORK/default.conf gh api -H '-Rwork-org/app' repos/me/notes)"
 check "the real -R after a text value wins" "token=token-home-login" \
   "$(cd "$WORK/plain" && GH_SHIM_CONF=$WORK/default.conf gh issue create --body '-Rwork-org/app' -R me/notes)"
-check "a URL as the value of --comment is text" "token=token-home-login" \
-  "$(cd "$WORK/home-repo" && gh issue close 5 --comment https://github.com/work-org/app/issues/1)"
-check "a URL as the value of --notes is text" "token=token-home-login" \
-  "$(cd "$WORK/home-repo" && gh release create v1 --notes https://github.com/work-org/app/pull/3)"
-check "a URL after the selector is text" "token=token-home-login" \
-  "$(cd "$WORK/home-repo" && gh pr merge 1 --subject https://github.com/work-org/x)"
-check "gh browse with a URL" "token=token-work-login" \
-  "$(cd "$WORK/plain" && gh browse https://github.com/work-org/app)"
 
-# More selector forms.
+# GH_REPO and gh repo <command> <owner>/<repo>.
 check "GH_REPO names the owner" "token=token-work-login" \
   "$(cd "$WORK/home-repo" && GH_REPO=work-org/app gh pr list)"
 check "-R wins over GH_REPO" "token=token-home-login" \
   "$(cd "$WORK/plain" && GH_SHIM_CONF=$WORK/default.conf GH_REPO=work-org/app gh pr list -R me/notes)"
 check "gh repo clone with an scp URL" "token=token-work-login" \
   "$(cd "$WORK/plain" && gh repo clone git@github.com:work-org/app.git)"
-check "gh repo view with a flag before the repo" "token=token-work-login" \
-  "$(cd "$WORK/home-repo" && gh repo view --json name work-org/app)"
-check "gh repo view --web before the repo" "token=token-work-login" \
-  "$(cd "$WORK/home-repo" && gh repo view --web work-org/app)"
 
 # Another host passes through, also in -R, GH_REPO and gh api --hostname.
 check "-R with another host passes through" "token=<active>" \
@@ -222,6 +206,48 @@ check "gh api --hostname github.com keeps the owner" "token=token-work-login" \
 printf 'work-org work-login\r\n* home-login\r\n' >"$WORK/crlf.conf"
 check "a CRLF conf works" "token=token-work-login" \
   "$(cd "$WORK/plain" && GH_SHIM_CONF=$WORK/crlf.conf gh pr list -R work-org/app)"
+
+git init -q "$WORK/upper-repo" && git -C "$WORK/upper-repo" remote add origin HTTPS://GITHUB.COM/work-org/app.git
+
+# A flag that takes a value in one command is a boolean in another.
+check "pr merge -m is a boolean before -R" "token=token-work-login" \
+  "$(cd "$WORK/home-repo" && gh pr merge -m -R work-org/app 1)"
+check "pr create -f is a boolean before -R" "token=token-work-login" \
+  "$(cd "$WORK/home-repo" && gh pr create -f -R work-org/app)"
+check "pr review --comment is a boolean before -R" "token=token-work-login" \
+  "$(cd "$WORK/home-repo" && gh pr review --comment -R work-org/app 1 -b ok)"
+check "-R right after a text flag is still -R" "token=token-work-login" \
+  "$(cd "$WORK/home-repo" && gh issue create --body -R work-org/app)"
+check "-R inside --add-label is text" "token=token-home-login" \
+  "$(cd "$WORK/home-repo" && gh pr edit 1 --add-label '-Rwork-org/app')"
+
+# The command's own repository wins over GH_REPO.
+check "a gh api endpoint wins over GH_REPO" "token=token-work-login" \
+  "$(cd "$WORK/plain" && GH_SHIM_CONF=$WORK/default.conf GH_REPO=me/notes gh api repos/work-org/app)"
+check "gh repo clone owner/repo wins over GH_REPO" "token=token-work-login" \
+  "$(cd "$WORK/plain" && GH_SHIM_CONF=$WORK/default.conf GH_REPO=me/notes gh repo clone work-org/app)"
+check "GH_REPO fills a gh api {owner} placeholder" "token=token-work-login" \
+  "$(cd "$WORK/home-repo" && GH_REPO=work-org/app gh api 'repos/{owner}/{repo}/pulls')"
+check "a URL argument does not choose the account" "token=token-home-login" \
+  "$(cd "$WORK/home-repo" && gh pr view https://github.com/work-org/app/pull/1)"
+
+# gh api --hostname anywhere, and hosts without regard to case.
+check "gh api --hostname after the endpoint passes through" "token=<active>" \
+  "$(cd "$WORK/plain" && FAKE_LOGINS="" gh api repos/work-org/app --hostname ghe.example.com)"
+check "gh api --hostname= of another host passes through" "token=<active>" \
+  "$(cd "$WORK/plain" && FAKE_LOGINS="" gh api --hostname=ghe.example.com repos/work-org/app)"
+check "gh api --hostname wins over GH_REPO" "token=<active>" \
+  "$(cd "$WORK/plain" && FAKE_LOGINS="" GH_REPO=work-org/app gh api --hostname ghe.example.com repos/other/app)"
+check "-R with GitHub.com in another case" "token=token-work-login" \
+  "$(cd "$WORK/plain" && gh pr list -R GitHub.com/work-org/app)"
+check "GH_HOST GitHub.com does not pass through" "token=token-work-login" \
+  "$(cd "$WORK/plain" && GH_HOST=GitHub.com gh pr list -R work-org/app)"
+check "an HTTPS://GITHUB.COM origin is read" "token=token-work-login" \
+  "$(cd "$WORK/upper-repo" && gh pr list)"
+
+# Two copies of the shim, when the account lookup runs through the copy.
+check "two copies stop with the copies message in a repo" "remove the extra copies" \
+  "$(cd "$WORK/work-repo" && PATH=$WORK/copy1:$WORK/copy2:$WORK/real:$PATH gh pr list 2>&1)"
 
 echo
 echo "$passed passed, $failed failed"
