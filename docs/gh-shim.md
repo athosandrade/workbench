@@ -6,11 +6,10 @@ and the installation. [development.md](development.md) explains how the tool
 works.
 
 `gh` can hold several logged-in accounts (run `gh auth login` once for each
-account), but each command uses the active one. git can already pick an account
-for each repository with `credential.https://github.com.username`. For example,
-a file that an `includeIf "hasconfig:remote.*.url:https://github.com/<org>/**"`
-loads can set it. `gh-shim` reads that same value. It runs the real `gh` with
-the token of that account (`GH_TOKEN`).
+account), but each command uses the active one. `gh-shim` finds the owner of
+the repository that the command works on, and takes the login for that owner
+from `~/.config/terminal-tools/gh-shim.conf`. It runs the real `gh` with the
+token of that account (`GH_TOKEN`). It never changes the active account.
 
 ## How it chooses the account
 
@@ -21,28 +20,51 @@ The first rule that matches decides:
    - the command is `gh auth …`;
    - `GH_HOST` names a host other than `github.com`.
 2. `GH_ACCOUNT=<login>` selects that account.
-3. The command names a repository: `-R/--repo <owner>/<repo>`, or
-   `gh repo <command> <owner>/<repo>` (clone, view, fork and others). The shim
-   takes the login for `<owner>` from
-   `~/.config/terminal-tools/gh-shim.conf`. If the file has no line for that
-   owner, it uses the active account, **not** the git setting of the current
-   folder.
-4. Inside a git work tree, it uses
+3. The command names an owner. The first of these that the command has wins:
+   - `-R/--repo <owner>/<repo>` (also `host/owner/repo` and a URL). The value
+     of a text flag (`--body '-Rorg/repo'`, `--add-label …` and others) is not
+     read as `-R`;
+   - the endpoint of `gh api repos/<owner>/…` or `gh api orgs/<owner>/…` (also
+     with a leading `/`);
+   - `gh repo <command> <owner>/<repo>` (clone, view, fork and others), with
+     the repository right after the command (also a `github.com` URL);
+   - `GH_REPO`, which `gh` reads in place of `-R`.
+
+   A `github.com` URL in another argument, for example
+   `gh pr view https://github.com/<owner>/<repo>/pull/1`, does not count: add
+   `-R <owner>/<repo>` to such a command, or run it in a clone of the
+   repository. The shim takes the logins from the config file. If the file has
+   no login for that owner, it uses the active account, **not** the repository
+   of the current folder. When `-R`, `GH_REPO` or `gh api --hostname` (anywhere
+   in the arguments) names a host other than `github.com`, the shim does
+   nothing. Host names match without regard to case.
+4. Inside a git work tree, the owner of the `origin` remote, with the logins
+   from the config file. If the remote is not on `github.com`, or the file has
+   no login for it, the shim uses
    `git config credential.https://github.com.username`. If this has no value,
    it uses the active account.
-5. Otherwise, it uses the active account.
+5. Otherwise (no repository), it uses the active account.
 
-If the chosen account is not logged in, the shim stops with an error. It does
-not use another account.
+### The config file
 
-`gh-shim.conf` has one `<owner> <login>` per line. A line that starts with `#`
-is a comment. The owner must have the same upper and lower case as in the
-command:
+`gh-shim.conf` has one line for each owner, and an optional `*` line for any
+other owner:
 
 ```text
-# <owner> <login>
+# <owner> <login> [<login>…]
 example-org example-login
+*           personal-login old-personal-login
 ```
+
+- The candidates are the logins of the owner's line, then the logins of the `*`
+  line. The first one that is logged in to `gh` wins. So a line can name a new
+  login first and an old one after it.
+- If no candidate is logged in, the shim stops with an error and exit code 1.
+  It does not use the active account.
+- Owners match without regard to upper and lower case, as on GitHub.
+- `#` starts a comment, also at the end of a line.
+- Each machine has its own file, so the same command can use another login on
+  another machine.
 
 ## Installation on PATH
 

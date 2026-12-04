@@ -2,22 +2,34 @@
 #
 # gh-shim — run the real GitHub CLI as the account that fits the repository.
 #
-# gh can hold several logged-in accounts, but it uses only the active one. git
-# can pick an account per repository (credential.https://github.com.username,
-# for example set by an includeIf). This shim makes gh follow the same choice.
+# gh can hold several logged-in accounts, but it uses only the active one. This
+# shim picks an account from the repository that the command works on, and
+# runs the real gh with that account's token in GH_TOKEN.
 #
 # Install it as "gh" in a directory that comes before the real gh on PATH
 # (install.sh links it into ~/.local/share/terminal-tools/shims).
 #
 # The account comes from the first rule that matches:
-#   1. GH_TOKEN or GITHUB_TOKEN is set: gh uses it; the shim does nothing.
-#   2. "gh auth ...": the shim does nothing, so login, status and switch work.
-#   3. GH_ACCOUNT=<login>: that account.
-#   4. -R/--repo <owner>/<repo>, or "gh repo <command> <owner>/<repo>": the
-#      account for <owner> in ~/.config/terminal-tools/gh-shim.conf
-#      (lines "<owner> <login>").
-#   5. Inside a git work tree: git config credential.https://github.com.username.
-#   6. Otherwise: the active gh account.
+#   1. GH_TOKEN or GITHUB_TOKEN is set, the command is "gh auth ...", or
+#      GH_HOST names another host: the shim does nothing.
+#   2. GH_ACCOUNT=<login>: that account.
+#   3. The command names an owner, in this order: -R/--repo <owner>/<repo>;
+#      the endpoint of "gh api repos/<owner>/..." or "orgs/<owner>/...";
+#      "gh repo <command> <owner>/<repo>" (clone, view, fork...); GH_REPO,
+#      which gh reads in place of -R. The logins come from the conf; with
+#      none there, the active account. A host other than github.com (in -R,
+#      GH_REPO or gh api --hostname): the shim does nothing.
+#   4. Inside a git work tree: the owner of the origin remote, with the logins
+#      from the conf. With no owner or no login there:
+#      git config credential.https://github.com.username.
+#   5. Otherwise: the active account.
+#
+# The conf (~/.config/terminal-tools/gh-shim.conf) has one line per owner:
+#   <owner> <login> [<login>...]
+#   *       <login> [<login>...]     (any other owner)
+# The candidates are the logins of the owner's line, then the logins of the
+# "*" line. The first one that is logged in to gh wins. When none is logged
+# in, the shim stops with an error.
 #
 # GH_SHIM_DEBUG=1 prints the chosen account to stderr.
 # GH_SHIM_REAL=<path> sets the real gh; by default it is the next gh on PATH.
@@ -26,10 +38,26 @@ set -uo pipefail
 
 CONF=${GH_SHIM_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/terminal-tools/gh-shim.conf}
 
-self_dir=$(cd "$(dirname "$0")" && pwd -P)
+LOOP_MESSAGE="gh-shim: gh runs the shim again and again; remove the extra copies of gh-shim from PATH"
+
+# -ef skips links to this file, but two copies of the shim on PATH would exec
+# each other. A depth counter in the environment stops that loop. A gh call
+# from inside gh (an alias or an extension) adds only one level.
+depth=${GH_SHIM_DEPTH:-0}
+case $depth in '' | *[!0-9]* | ?????*) depth=0 ;; esac
+if ((10#$depth >= 8)); then
+  echo "$LOOP_MESSAGE" >&2
+  exit 127
+fi
+export GH_SHIM_DEPTH=$((10#$depth + 1))
 
 find_real_gh() {
   if [[ -n ${GH_SHIM_REAL:-} ]]; then
+    # An override that names the shim itself would exec it again and again.
+    if [[ $GH_SHIM_REAL -ef $0 ]]; then
+      echo "gh-shim: GH_SHIM_REAL points to this shim, not to the real gh" >&2
+      return
+    fi
     echo "$GH_SHIM_REAL"
     return
   fi
@@ -39,7 +67,8 @@ find_real_gh() {
     [[ -n $dir ]] || continue
     candidate="$dir/gh"
     [[ -x $candidate && ! -d $candidate ]] || continue
-    [[ $(cd "$dir" 2>/dev/null && pwd -P) == "$self_dir" ]] && continue
+    # The shim itself, in its own directory or linked from another one.
+    [[ $candidate -ef $0 ]] && continue
     echo "$candidate"
     return
   done
@@ -63,27 +92,99 @@ passthrough() {
   exec "$real" ${ARGS[@]+"${ARGS[@]}"}
 }
 
+# True when $1 is github.com, without regard to case.
+is_github_host() {
+  local host
+  host=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  [[ $host == github.com || $host == www.github.com ]]
+}
+
 [[ -n ${GH_TOKEN:-}${GITHUB_TOKEN:-} ]] && passthrough "token from the environment"
 [[ ${1:-} == auth ]] && passthrough "auth command"
-[[ -n ${GH_HOST:-} && $GH_HOST != github.com ]] && passthrough "host $GH_HOST"
+if [[ -n ${GH_HOST:-} ]] && ! is_github_host "$GH_HOST"; then
+  passthrough "host $GH_HOST"
+fi
 
-# The owner in a -R/--repo value: owner/repo, host/owner/repo or a URL.
+# Prints $1 when it is a valid owner name: letters, digits and "-".
+valid_owner() {
+  case $1 in
+    '' | *[!A-Za-z0-9-]*) return 1 ;;
+  esac
+  echo "$1"
+}
+
+# The owner in a github.com URL: https, ssh, or scp-like git@github.com:o/r.
+url_owner() {
+  local value=$1 status=0
+  shopt -s nocasematch
+  case $value in
+    git@github.com:*) value=${value#*:} ;;
+    http://github.com/* | https://github.com/* | https://www.github.com/* | \
+      https://*@github.com/* | ssh://git@github.com/* | git://github.com/*)
+      value=${value#*://*/}
+      ;;
+    *) status=1 ;;
+  esac
+  shopt -u nocasematch
+  ((status == 0)) || return 1
+  valid_owner "${value%%/*}"
+}
+
+# The owner in a repository selector: owner/repo, host/owner/repo or a URL.
+# Exit 2: the selector names a host other than github.com.
 repo_owner() {
+  url_owner "$1" && return
   local value=${1%.git}
   value=${value#*://}
   local IFS=/
+  set -f
   # shellcheck disable=SC2206
   local parts=($value)
+  set +f
   case ${#parts[@]} in
-    2) echo "${parts[0]}" ;;
-    3) echo "${parts[1]}" ;;
+    2) valid_owner "${parts[0]}" ;;
+    3)
+      is_github_host "${parts[0]}" || return 2
+      valid_owner "${parts[1]}"
+      ;;
+    *) return 1 ;;
   esac
 }
 
-repo_arg() {
+# Flags whose value is text or data. The -R scan skips their value, so a value
+# such as --body '-Rorg/repo' never picks the account.
+is_value_flag() {
+  # The same names are booleans in these commands (gh <cmd> --help).
+  case "${ARGS[0]:-} ${ARGS[1]:-} $1" in
+    "pr create -f" | "pr checkout -f" | "label create -f" | "label clone -f" | \
+      "pr merge -m" | "pr review --comment" | "repo edit --template" | "workflow run --json")
+      return 1
+      ;;
+  esac
+  # A repository flag is never the value of the flag before it.
+  case ${2:-} in -R | --repo) return 1 ;; esac
+  case $1 in
+    -b | --body | -t | --title | -m | --message | -F | --body-file | -f | --field | \
+      --raw-field | -q | --jq | -T | --template | -H | --header | --comment | --notes | \
+      --subject | --description | --json | -L | --limit | --state | --label | --author | \
+      --assignee | --base | --head | --search | --branch | --milestone | --reviewer | \
+      --project | --add-label | --remove-label | --add-assignee | --remove-assignee | \
+      --add-reviewer | --remove-reviewer | --add-project | --remove-project)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+# The -R/--repo value of the command. Exit 1: there is none.
+repo_flag() {
   local i=0 arg
   while ((i < ${#ARGS[@]})); do
     arg=${ARGS[i]}
+    if is_value_flag "$arg" "${ARGS[i + 1]:-}"; then
+      i=$((i + 2))
+      continue
+    fi
     case $arg in
       -R | --repo)
         echo "${ARGS[i + 1]:-}"
@@ -101,48 +202,171 @@ repo_arg() {
     esac
     i=$((i + 1))
   done
-  # "gh repo <command> <owner>/<repo>" (clone, view, fork...) names the
-  # repository right after the command, without -R.
-  if [[ ${ARGS[0]:-} == repo && ${#ARGS[@]} -ge 3 ]]; then
-    arg=${ARGS[2]}
-    [[ $arg != -* && $arg == */* ]] && echo "$arg"
-  fi
+  return 1
 }
 
-account_for_owner() {
-  [[ -r $CONF ]] || return 0
-  local owner login
-  while read -r owner login _; do
-    [[ -z $owner || $owner == \#* ]] && continue
-    if [[ $owner == "$1" ]]; then
-      echo "$login"
+# For "gh api": exit 2 when --hostname names another host anywhere in the
+# arguments; else the owner in the endpoint repos/<owner>/... or
+# orgs/<owner>/... (exit 1 when the endpoint has none).
+api_owner() {
+  local i=1 arg endpoint=""
+  while ((i < ${#ARGS[@]})); do
+    arg=${ARGS[i]}
+    case $arg in
+      --hostname) is_github_host "${ARGS[i + 1]:-}" || return 2 ;;
+      --hostname=*) is_github_host "${arg#--hostname=}" || return 2 ;;
+    esac
+    i=$((i + 1))
+  done
+  i=1
+  while ((i < ${#ARGS[@]})); do
+    arg=${ARGS[i]}
+    case $arg in
+      -X | --method | -H | --header | -f | --raw-field | -F | --field | --input | \
+        -q | --jq | -t | --template | --cache | -p | --preview | --hostname)
+        i=$((i + 2))
+        continue
+        ;;
+      --)
+        endpoint=${ARGS[i + 1]:-}
+        break
+        ;;
+      -*) ;;
+      *)
+        endpoint=$arg
+        break
+        ;;
+    esac
+    i=$((i + 1))
+  done
+  endpoint=${endpoint#https://api.github.com}
+  endpoint=${endpoint#/}
+  case $endpoint in
+    repos/* | orgs/*) endpoint=${endpoint#*/} ;;
+    *) return 1 ;;
+  esac
+  endpoint=${endpoint%%\?*}
+  valid_owner "${endpoint%%/*}"
+}
+
+# The owner that the command names, if any. Exit 2: the command names a host
+# other than github.com.
+command_owner() {
+  local value status
+  if value=$(repo_flag); then
+    repo_owner "$value"
+    return
+  fi
+  if [[ ${ARGS[0]:-} == api ]]; then
+    api_owner
+    status=$?
+    ((status == 1)) || return $status
+  fi
+  # "gh repo <command> <owner>/<repo>" (clone, view, fork...) names the
+  # repository right after the command.
+  if [[ ${ARGS[0]:-} == repo && ${#ARGS[@]} -ge 3 ]]; then
+    value=${ARGS[2]}
+    if [[ $value != -* && $value == */* ]]; then
+      repo_owner "$value"
       return
     fi
+  fi
+  # gh reads the repository from GH_REPO when there is no -R.
+  if [[ -n ${GH_REPO:-} ]]; then
+    repo_owner "$GH_REPO"
+    return
+  fi
+  return 1
+}
+
+# The owner of the origin remote of the current git work tree.
+origin_owner() {
+  local url
+  url=$(git remote get-url origin 2>/dev/null) || return 1
+  url_owner "$url"
+}
+
+# Sets CANDIDATES to the logins for owner $1: its conf line, then the "*"
+# line. Owners match without regard to case, as on GitHub.
+CANDIDATES=()
+logins_for_owner() {
+  CANDIDATES=()
+  [[ -r $CONF ]] || return 0
+  local line found="" have_default=""
+  local -a fields own=() default=()
+  shopt -s nocasematch
+  set -f
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%$'\r'}
+    line=${line%%#*}
+    # shellcheck disable=SC2206
+    fields=($line)
+    ((${#fields[@]} >= 2)) || continue
+    if [[ ${fields[0]} == "*" ]]; then
+      if [[ -z $have_default ]]; then
+        default=("${fields[@]:1}")
+        have_default=1
+      fi
+    elif [[ -z $found && ${fields[0]} == "$1" ]]; then
+      own=("${fields[@]:1}")
+      found=1
+    fi
   done <"$CONF"
+  set +f
+  shopt -u nocasematch
+  CANDIDATES=(${own[@]+"${own[@]}"} ${default[@]+"${default[@]}"})
 }
 
 account=""
 reason=""
+owner=""
+owner_status=1
+if [[ -z ${GH_ACCOUNT:-} ]]; then
+  owner=$(command_owner)
+  owner_status=$?
+  ((owner_status == 2)) && passthrough "another host in the command or GH_REPO"
+fi
 if [[ -n ${GH_ACCOUNT:-} ]]; then
-  account=$GH_ACCOUNT
+  CANDIDATES=("$GH_ACCOUNT")
   reason="GH_ACCOUNT"
-else
-  repo=$(repo_arg)
-  if [[ -n $repo ]]; then
-    owner=$(repo_owner "$repo")
-    account=$(account_for_owner "$owner")
-    reason="--repo owner $owner"
-  elif git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+elif ((owner_status == 0)); then
+  logins_for_owner "$owner"
+  reason="owner $owner in the command"
+  ((${#CANDIDATES[@]} > 0)) || passthrough "active account (no login in the conf for $owner)"
+elif git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  CANDIDATES=()
+  if owner=$(origin_owner); then
+    logins_for_owner "$owner"
+    reason="origin owner $owner"
+  fi
+  if ((${#CANDIDATES[@]} == 0)); then
     account=$(git config --get credential.https://github.com.username 2>/dev/null)
+    [[ -n $account ]] && CANDIDATES=("$account")
     reason="git config of this repository"
   fi
+  ((${#CANDIDATES[@]} > 0)) || passthrough "active account (no login for this repository)"
+else
+  passthrough "active account (no repository)"
 fi
 
-[[ -n $account ]] || passthrough "active account (no rule matched)"
-
-token=$("$real" auth token -h github.com -u "$account" 2>/dev/null)
+token=""
+for account in "${CANDIDATES[@]}"; do
+  token=$("$real" auth token -h github.com -u "$account" 2>/dev/null)
+  lookup_status=$?
+  # 127 from the lookup: the real gh is another copy of the shim (see above).
+  if ((lookup_status == 127)); then
+    echo "$LOOP_MESSAGE" >&2
+    exit 127
+  fi
+  ((lookup_status == 0)) && [[ -n $token ]] && break
+  token=""
+done
 if [[ -z $token ]]; then
-  echo "gh-shim: account $account ($reason) is not logged in. Run: gh auth login" >&2
+  if ((${#CANDIDATES[@]} == 1)); then
+    echo "gh-shim: account $account ($reason) is not logged in. Run: gh auth login" >&2
+  else
+    echo "gh-shim: none of the accounts ${CANDIDATES[*]} ($reason) is logged in. Run: gh auth login" >&2
+  fi
   exit 1
 fi
 

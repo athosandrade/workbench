@@ -247,4 +247,4 @@ Moving a window with the Accessibility API:
   only into the environment of the started program.
 - `list --json` keeps `name` equal to `id` for older readers, and `label` is
   never null.
-- `gh-shim` passes `gh auth` and a preset token through unchanged.
+- `gh-shim` passes `gh auth` and a preset token through unchanged. It finds the real `gh` with `-ef`, so a link to the shim in any folder on `PATH` is skipped. Two copies (not links) would exec each other, so `GH_SHIM_DEPTH` in the environment stops the chain at 8 levels. It never prints a token: the token goes only into `GH_TOKEN` of the real `gh`.
