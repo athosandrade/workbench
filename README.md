@@ -29,7 +29,7 @@ Nothing here is tied to one machine. A value that depends on the machine, such a
 | `monitor` | Turns the external display off and on without unplugging it. On macOS, a USB-C monitor with Power Delivery keeps charging the Mac. The menu bar app, MonitorBar, can also add a [virtual display](docs/monitor-virtual-display.md) for a [Moonlight](https://moonlight-stream.org) stream. On Linux with Hyprland, it also has a pause and an Omarchy bar widget. | [monitor](docs/monitor.md) |
 | `vox` | Keeps the last 15 [Voxtype](https://github.com/peteonrails/voxtype) dictations, so that you can copy one again. The menu bar app, VoxBar (macOS), also shows the state of Voxtype and can restart it. | [vox](docs/vox.md) |
 | `battery` | Shows the battery of connected Bluetooth devices that have the standard GATT Battery Service, also of keyboards that macOS shows no battery for. The menu bar app is BatteryBar. | [battery](docs/battery.md) |
-| `gh-shim` | Runs as `gh`. With several GitHub accounts, it uses the account that git uses for the current repository. | [gh-shim](docs/gh-shim.md) |
+| `gh-shim` | Runs as `gh`. With several GitHub accounts, it uses the account that a config file maps to the owner of the repository. | [gh-shim](docs/gh-shim.md) |
 | `agent-account` | Keeps several [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Codex](https://github.com/openai/codex) and Cursor CLI accounts, with optional labels and tags. You choose the one that the next session uses. A running session keeps its account. | [agent-account](docs/agent-account.md) |
 
 ## Quick start

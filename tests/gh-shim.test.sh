@@ -10,17 +10,28 @@ trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/real" "$WORK/shims" "$WORK/home"
 ln -s "$SHIM" "$WORK/shims/gh"
 
-# Fake gh: "auth token -u <login>" prints token-<login> for known logins;
-# any other call prints the token it received in GH_TOKEN.
+# Fake gh: "auth token -u <login>" prints token-<login> for the logins in
+# FAKE_LOGINS (default: work-login home-login); any other call prints the token
+# it received in GH_TOKEN. "stdin" echoes its input; "fail" writes to stderr
+# and exits 3.
 cat >"$WORK/real/gh" <<'EOF'
 #!/usr/bin/env bash
 if [[ $1 == auth && $2 == token ]]; then
   while [[ $# -gt 0 ]]; do
-    [[ $1 == -u ]] && { case $2 in work-login|home-login) echo "token-$2"; exit 0 ;; esac; exit 1; }
+    if [[ $1 == -u ]]; then
+      case " ${FAKE_LOGINS-work-login home-login} " in
+        *" $2 "*) echo "token-$2"; exit 0 ;;
+      esac
+      exit 1
+    fi
     shift
   done
   exit 1
 fi
+case $1 in
+  stdin) echo "token=${GH_TOKEN:-<active>} stdin=$(cat)"; exit 0 ;;
+  fail) echo "boom" >&2; exit 3 ;;
+esac
 echo "token=${GH_TOKEN:-<active>} args=$*"
 EOF
 chmod +x "$WORK/real/gh"
@@ -91,6 +102,70 @@ check "a login that is not in gh fails loudly" "is not logged in" \
   "$(cd "$WORK/work-repo" && GH_ACCOUNT=missing gh pr list 2>&1)"
 check "the shim never runs itself" "token=<active>" \
   "$(cd "$WORK/plain" && "$WORK/shims/gh" version)"
+
+# The owner from more command forms.
+check "a github.com URL argument names the owner" "token=token-work-login args=pr view https://github.com/work-org/app/pull/1" \
+  "$(cd "$WORK/plain" && gh pr view https://github.com/work-org/app/pull/1)"
+check "a URL in --body does not name the owner" "token=<active>" \
+  "$(cd "$WORK/plain" && gh issue create --body https://github.com/work-org/app)"
+check "gh api repos/<owner>/... names the owner" "token=token-work-login" \
+  "$(cd "$WORK/plain" && gh api repos/work-org/app)"
+check "gh api /repos/<owner>/... after a flag" "token=token-work-login" \
+  "$(cd "$WORK/plain" && gh api -X GET /repos/work-org/app/pulls)"
+check "gh api orgs/<owner>/... names the owner" "token=token-work-login" \
+  "$(cd "$WORK/plain" && gh api orgs/work-org/members)"
+check "gh api user outside a repo uses the active account" "token=<active>" \
+  "$(cd "$WORK/plain" && gh api user)"
+check "gh api {owner} placeholder uses the repository" "token=token-work-login" \
+  "$(cd "$WORK/work-repo" && gh api 'repos/{owner}/{repo}/pulls')"
+check "owners match without regard to case" "token=token-work-login" \
+  "$(cd "$WORK/plain" && gh pr list -R Work-Org/app)"
+
+# The "*" default line, and the conf over the git setting.
+printf '# owner logins\nwork-org work-login # work\n*  new-login home-login\n' >"$WORK/default.conf"
+git init -q "$WORK/ssh-repo" && git -C "$WORK/ssh-repo" remote add origin git@github.com:work-org/app.git
+check "the origin owner of an ssh remote uses the conf" "token=token-work-login" \
+  "$(cd "$WORK/ssh-repo" && GH_SHIM_CONF=$WORK/default.conf gh pr list)"
+check "the default line wins over the git setting" "token=token-new-login" \
+  "$(cd "$WORK/home-repo" && GH_SHIM_CONF=$WORK/default.conf FAKE_LOGINS="new-login home-login" gh pr list)"
+check "the default line covers an unknown --repo owner" "token=token-new-login" \
+  "$(cd "$WORK/plain" && GH_SHIM_CONF=$WORK/default.conf FAKE_LOGINS="new-login home-login" gh pr list -R someone/else)"
+check "a default login that is not logged in falls to the next one" "token=token-home-login" \
+  "$(cd "$WORK/plain" && GH_SHIM_CONF=$WORK/default.conf gh pr list -R someone/else)"
+check "an owner login that is not logged in falls to the default line" "token=token-new-login" \
+  "$(cd "$WORK/plain" && GH_SHIM_CONF=$WORK/default.conf FAKE_LOGINS="new-login" gh pr list -R work-org/app)"
+check "no logged-in login fails loudly" "none of the accounts work-login new-login home-login" \
+  "$(cd "$WORK/plain" && GH_SHIM_CONF=$WORK/default.conf FAKE_LOGINS="" gh pr list -R work-org/app 2>&1)"
+check "a failed token lookup exits 1" "exit=1" \
+  "$(cd "$WORK/plain" && GH_SHIM_CONF=$WORK/default.conf FAKE_LOGINS="" gh pr list -R work-org/app 2>/dev/null; echo "exit=$?")"
+check "the default line does not apply outside a repo" "token=<active>" \
+  "$(cd "$WORK/plain" && GH_SHIM_CONF=$WORK/default.conf FAKE_LOGINS="new-login" gh api user)"
+
+# One conf per machine: the same command picks each machine's login.
+printf 'org-a login-a\n* login-home\n' >"$WORK/machine-a.conf"
+printf 'org-b login-b\n* login-home\n' >"$WORK/machine-b.conf"
+export FAKE_LOGINS="login-a login-b login-home"
+check "machine A maps org-a" "token=token-login-a" \
+  "$(cd "$WORK/plain" && GH_SHIM_CONF=$WORK/machine-a.conf gh pr list -R org-a/x)"
+check "machine B has no org-a line and uses its default" "token=token-login-home" \
+  "$(cd "$WORK/plain" && GH_SHIM_CONF=$WORK/machine-b.conf gh pr list -R org-a/x)"
+check "machine B maps org-b" "token=token-login-b" \
+  "$(cd "$WORK/plain" && GH_SHIM_CONF=$WORK/machine-b.conf gh pr list -R org-b/x)"
+unset FAKE_LOGINS
+
+# The real gh keeps its stdin, stderr and exit code.
+check "stdin reaches the real gh" "token=token-work-login stdin=hello" \
+  "$(cd "$WORK/work-repo" && echo hello | gh stdin)"
+check "stderr and the exit code of the real gh survive" $'boom\nexit=3' \
+  "$(cd "$WORK/work-repo" && gh fail 2>&1; echo "exit=$?")"
+
+# The shim linked in a second directory on PATH still finds the real gh.
+mkdir -p "$WORK/shims2"
+ln -s "$SHIM" "$WORK/shims2/gh"
+check "a second link to the shim is skipped" "token=token-work-login" \
+  "$(cd "$WORK/work-repo" && PATH=$WORK/shims2:$PATH gh pr list)"
+check "GH_SHIM_REAL that names the shim fails" "points to this shim" \
+  "$(cd "$WORK/plain" && GH_SHIM_REAL=$WORK/shims2/gh gh version 2>&1)"
 
 echo
 echo "$passed passed, $failed failed"
