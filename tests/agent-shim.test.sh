@@ -105,6 +105,10 @@ printf '[core]\nrepositoryformatversion = 0\n' >"$WORK/main/.git/config"
 printf '\n[includeIf "gitdir:%s/"]\npath = %s\n' "$GD" "$WORK/included-config" >>"$WORK/main/.git/config"
 run_shim "$WT" app-server
 check 'conditional include uses the linked git dir' unchanged app-server
+printf '\357\273\277[include]\npath = %s\n' "$WORK/plain-config" >"$WORK/main/.git/config"
+printf '[core]\nbare = false\n' >"$WORK/plain-config"
+run_shim "$WT" app-server
+check 'include after a UTF-8 BOM blocks the grant' unchanged app-server
 printf '[core]\nrepositoryformatversion = 0\n' >"$WORK/main/.git/config"
 : >"$GD/config.worktree"
 run_shim "$WT" app-server

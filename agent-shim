@@ -160,8 +160,9 @@ try:
 
     # An include or includeIf section can turn on per-worktree configuration in
     # ways that a plain read cannot always resolve: skip the grant for any of them.
-    config_text = (common / "config").read_text(encoding="utf-8", errors="replace")
-    if re.search(r"^\s*\[\s*include", config_text, re.IGNORECASE | re.MULTILINE):
+    # No line anchor: a BOM or other leading bytes must not hide the section.
+    config_text = (common / "config").read_text(encoding="utf-8-sig", errors="replace")
+    if re.search(r"\[\s*include", config_text, re.IGNORECASE):
         sys.exit(0)
     result = subprocess.run(
         ["git", "--git-dir=" + str(gitdir), "config", "--file", str(common / "config"),
