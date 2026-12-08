@@ -125,6 +125,11 @@ printf '%s/.git\n' "$WORK/evil-wt" >"$EGD/gitdir"
 printf 'gitdir: %s\n' "$EGD" >"$WORK/evil-wt/.git"
 run_shim "$WORK/evil-wt" app-server
 check 'symlinked objects of another clone get no grant' unchanged app-server
+# A folder whose .git is a symlink to a trusted worktree's .git gets nothing.
+mkdir "$WORK/borrow"
+ln -s "$WT/.git" "$WORK/borrow/.git"
+run_shim "$WORK/borrow" app-server
+check '.git symlink to another worktree gets no grant' unchanged app-server
 # A FIFO in the git metadata must not hold the start.
 mv "$GD/commondir" "$WORK/commondir.saved"
 mkfifo "$GD/commondir"

@@ -127,7 +127,8 @@ try:
     while not os.path.lexists(cwd / ".git") and cwd.parent != cwd:
         cwd = cwd.parent
     marker = cwd / ".git"
-    if not marker.is_file():
+    # A .git symlink would let one folder claim the git dir of another worktree.
+    if marker.is_symlink() or not marker.is_file():
         sys.exit(0)
     entry = marker.read_text().rstrip("\n")
     if not entry.startswith("gitdir: ") or "\n" in entry:
