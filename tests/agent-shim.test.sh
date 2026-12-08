@@ -114,6 +114,26 @@ mkdir "$WORK/forged"
 cp "$WT/.git" "$WORK/forged/.git"
 run_shim "$WORK/forged" app-server
 check 'forged marker fails the round trip' unchanged app-server
+# An untrusted clone must not borrow trust through a symlink to trusted objects.
+EGD=$WORK/evil/.git/worktrees/w
+mkdir -p "$EGD" "$WORK/evil/.git/refs" "$WORK/evil-wt"
+ln -s "$WORK/main/.git/objects" "$WORK/evil/.git/objects"
+printf '[core]\nrepositoryformatversion = 0\n' >"$WORK/evil/.git/config"
+printf 'ref: refs/heads/main\n' >"$EGD/HEAD"
+printf '../..\n' >"$EGD/commondir"
+printf '%s/.git\n' "$WORK/evil-wt" >"$EGD/gitdir"
+printf 'gitdir: %s\n' "$EGD" >"$WORK/evil-wt/.git"
+run_shim "$WORK/evil-wt" app-server
+check 'symlinked objects of another clone get no grant' unchanged app-server
+# A FIFO in the git metadata must not hold the start.
+mv "$GD/commondir" "$WORK/commondir.saved"
+mkfifo "$GD/commondir"
+start=$SECONDS
+run_shim "$WT" app-server
+check 'FIFO commondir starts unchanged' unchanged app-server
+check 'FIFO commondir does not block the start' test $((SECONDS - start)) -lt 8
+rm "$GD/commondir"
+mv "$WORK/commondir.saved" "$GD/commondir"
 ln -s "$WT" "$WORK/link"
 run_shim "$WORK/main" -C "$WORK/link/sub/.." app-server
 check 'real paths resolve symlinks and parent components' grant -C "$WORK/link/sub/.." app-server
