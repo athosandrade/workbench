@@ -29,6 +29,8 @@ jobs:
         run: bash tests/agent-account.test.sh
       - name: gh-shim
         run: bash tests/gh-shim.test.sh
+      - name: agent-shim
+        run: bash tests/agent-shim.test.sh
       - name: monitor (Swift)
         run: bash tests/monitor.test.sh
       - name: battery (Swift)
@@ -47,6 +49,8 @@ jobs:
         run: bash tests/agent-account.test.sh
       - name: gh-shim
         run: bash tests/gh-shim.test.sh
+      - name: agent-shim
+        run: bash tests/agent-shim.test.sh
       # It needs bash 4, and macOS has bash 3.2.
       - name: monitor-linux
         run: bash tests/monitor-linux.test.sh

@@ -204,6 +204,29 @@ An account without a home, or a Cursor account without a key, stops with an
 error. The shim never falls back to another account. But an `active` file that
 is missing, empty or has an id that is not valid means `default`.
 
+### The git dir of a Codex worktree
+
+Codex in `workspace-write` mode protects the git dir that the `.git` file of a
+linked worktree points to (`<clone>/.git/worktrees/<name>`, with `index` and
+`HEAD`), even when its parent folder is a writable root. So a Codex session in a
+worktree cannot commit. Before it starts `codex`, on every path above, the shim
+adds that exact folder to `sandbox_workspace_write.writable_roots` with a `-c`
+option, but only when all of these are true:
+
+- The `.git` file points to `<common>/worktrees/<name>`, the `commondir` file
+  names `<common>`, and the `gitdir` file of that folder points back to the
+  same `.git` file (real paths, symlinks resolved).
+- `<common>/objects` is already in `writable_roots` of the Codex config
+  (`$CODEX_HOME/config.toml`, else `~/.codex/config.toml`). The list of trusted
+  clones stays in that config.
+- The clone config has no `include` or `includeIf` section, does not turn on
+  `extensions.worktreeConfig`, and the git dir has no `config.worktree`.
+
+The new list keeps every root of the config. The shim adds nothing when a
+`-c sandbox_workspace_write.writable_roots=` option is already in the
+arguments, and it starts `codex` unchanged on any doubt or error.
+`AGENT_SHIM_DEBUG=1` prints the reason to stderr.
+
 `AGENT_ACCOUNT_REAL_CLAUDE`, `AGENT_ACCOUNT_REAL_CODEX` and
 `AGENT_ACCOUNT_REAL_CURSOR` set the path of the real binary. By default, the
 shim uses the next one with the same name on `PATH`.
