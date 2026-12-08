@@ -24,6 +24,8 @@
 # AGENT_ACCOUNT_REAL_CLAUDE / _CODEX / _CURSOR=<path> sets the real binary;
 # by default it is the next one on PATH with the same name that is not this
 # shim.
+# Codex also gets the exact git dir of a linked worktree when its main clone's
+# objects directory is already trusted in the account's sandbox config.
 
 set -uo pipefail
 
@@ -68,7 +70,128 @@ if [[ -z $real ]]; then
 fi
 
 ARGS=("$@")
-run_real() { exec "$real" ${ARGS[@]+"${ARGS[@]}"}; }
+# Keep this in run_real: callers with CODEX_HOME or the default account also
+# need the grant. Python is optional; without a TOML parser, start unchanged.
+codex_worktree_roots() {
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 -I - ${ARGS[@]+"${ARGS[@]}"} <<'PY'
+import json
+import os
+import re
+from pathlib import Path
+import subprocess
+import sys
+
+try:
+    import signal
+    import tomllib
+
+    # A FIFO or a slow file system must not hold the codex start: give up after 5 seconds.
+    def _give_up(signum, frame):
+        raise TimeoutError
+    signal.signal(signal.SIGALRM, _give_up)
+    signal.alarm(5)
+
+    def regular(path):
+        if not path.is_file():
+            raise ValueError("not a regular file")
+        return path
+
+    args = iter(sys.argv[1:])
+    cwd = Path.cwd()
+    for arg in args:
+        if arg == "--":
+            break
+        if arg in ("-c", "--config"):
+            setting = next(args)
+        elif arg.startswith("--config="):
+            setting = arg.split("=", 1)[1]
+        elif arg.startswith("-c") and arg != "-c":
+            setting = arg[2:]
+        else:
+            setting = None
+        if setting is not None:
+            if setting.split("=", 1)[0].strip() == "sandbox_workspace_write.writable_roots":
+                sys.exit(0)
+        elif arg in ("-C", "--cd"):
+            cwd = Path(next(args))
+        elif arg.startswith("--cd="):
+            cwd = Path(arg.split("=", 1)[1])
+        elif arg.startswith("-C"):
+            cwd = Path(arg[2:])
+
+    cwd = cwd.resolve(strict=True)
+    if not cwd.is_dir():
+        sys.exit(0)
+    # Stop at the nearest repository boundary, including from a subdirectory.
+    while not os.path.lexists(cwd / ".git") and cwd.parent != cwd:
+        cwd = cwd.parent
+    marker = cwd / ".git"
+    # A .git symlink would let one folder claim the git dir of another worktree.
+    if marker.is_symlink() or not marker.is_file():
+        sys.exit(0)
+    entry = marker.read_text().rstrip("\n")
+    if not entry.startswith("gitdir: ") or "\n" in entry:
+        sys.exit(0)
+    gitdir = (cwd / entry[8:]).resolve(strict=True)
+    common = (gitdir / regular(gitdir / "commondir").read_text().rstrip("\n")).resolve(strict=True)
+    if common.name != ".git" or gitdir.parent.parent != common or gitdir.parent.name != "worktrees":
+        sys.exit(0)
+    back = regular(gitdir / "gitdir").read_text().rstrip("\n")
+    if (gitdir / back).resolve(strict=True) != marker.resolve(strict=True):
+        sys.exit(0)
+    if os.path.lexists(gitdir / "config.worktree"):
+        sys.exit(0)
+    if not (common / "config").is_file():
+        sys.exit(0)
+
+    config_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    with regular(config_home / "config.toml").open("rb") as config_file:
+        roots = tomllib.load(config_file)["sandbox_workspace_write"]["writable_roots"]
+    if not isinstance(roots, list) or any(not isinstance(root, str) for root in roots):
+        sys.exit(0)
+    if (common / "objects").is_symlink():
+        sys.exit(0)
+    objects = (common / "objects").resolve(strict=True)
+    if objects.parent != common:
+        sys.exit(0)
+    if not any(Path(root).is_absolute() and Path(root).resolve() == objects for root in roots):
+        sys.exit(0)
+
+    # An include or includeIf section can turn on per-worktree configuration in
+    # ways that a plain read cannot always resolve: skip the grant for any of them.
+    # No line anchor: a BOM or other leading bytes must not hide the section.
+    config_text = (common / "config").read_text(encoding="utf-8-sig", errors="replace")
+    if re.search(r"\[\s*include", config_text, re.IGNORECASE):
+        sys.exit(0)
+    result = subprocess.run(
+        ["git", "--git-dir=" + str(gitdir), "config", "--file", str(common / "config"),
+         "--includes", "--type=bool", "--get-all", "extensions.worktreeConfig"],
+        capture_output=True, text=True, check=False, timeout=4,
+    )
+    if result.returncode not in (0, 1) or result.stderr:
+        sys.exit(0)
+    if result.returncode == 0 and any(value != "false" for value in result.stdout.splitlines()):
+        sys.exit(0)
+    if str(gitdir) not in roots:
+        roots.append(str(gitdir))
+    # Keep Unicode literal: JSON surrogate escapes are not valid TOML scalars.
+    encoded = json.dumps(roots, ensure_ascii=False).replace("\x7f", "\\u007f")
+    print("sandbox_workspace_write.writable_roots=" + encoded)
+except Exception:
+    if os.environ.get("AGENT_SHIM_DEBUG") == "1":
+        print("agent-shim: worktree grant skipped: validation failed", file=sys.stderr)
+PY
+}
+
+run_real() {
+  local roots
+  if [[ $provider == codex ]]; then
+    roots=$(codex_worktree_roots)
+    [[ -z $roots ]] || ARGS=(-c "$roots" ${ARGS[@]+"${ARGS[@]}"})
+  fi
+  exec "$real" ${ARGS[@]+"${ARGS[@]}"}
+}
 
 case $provider in
   claude) var=CLAUDE_CONFIG_DIR ;;
