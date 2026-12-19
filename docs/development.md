@@ -12,7 +12,7 @@ on. For usage, see the [README](../README.md).
 | `monitor` | zsh wrapper for macOS. `lib/monitor/*.swift` is the core; `cli/` and `app/` hold the two `main.swift` files |
 | `monitor-linux` | bash + jq for Hyprland. It shares no code with the macOS version. `lib/monitor/omarchy/` is its bar widget |
 | `battery` | zsh wrapper for macOS. `lib/battery/Battery.swift` has the pure rules, `BLE.swift` reads CoreBluetooth |
-| `vox` | zsh script; `lib/vox/app/main.swift` is VoxBar |
+| `vox` | zsh script for Linux. `vox copy` uses `clip` from `lib/kubetui.zsh` |
 | `agent-account`, `agent-shim` | bash 3.2, shared code in `lib/agent-account.sh` |
 | `gh-shim` | bash 3.2 |
 
@@ -28,7 +28,7 @@ entry point resolves its own link before it looks for `lib/`.
 
 The `monitor` and `battery` wrappers compile their CLI into
 `~/.cache/terminal-tools/` when a source is newer than the binary. The menu bar
-apps are not live: run `monitor app`, `battery app` or `vox app` after a change.
+apps are not live: run `monitor app` or `battery app` after a change.
 Each command builds the app into `~/Applications`, signs it ad hoc and starts it
 again. To check only that the sources compile, build into a temporary folder:
 
@@ -36,7 +36,6 @@ again. To check only that the sources compile, build into a temporary folder:
 out=$(mktemp -d)
 swiftc -swift-version 5 lib/monitor/*.swift lib/monitor/app/main.swift -o "$out/MonitorBar"
 swiftc -swift-version 5 lib/battery/*.swift lib/battery/app/main.swift -o "$out/BatteryBar"
-swiftc -swift-version 5 lib/vox/app/main.swift -o "$out/VoxBar"
 rm -rf "$out"
 ```
 
@@ -219,8 +218,6 @@ Moving a window with the Accessibility API:
   It must stay fast, so it sources nothing.
 - The history file has mode 600. It holds `<epoch>\t<text>` records, with a
   `U+001E` byte between them, and is replaced with a rename.
-- VoxBar reads the state file and the PID each second, because the daemon sends
-  no event when it stops.
 
 ## `agent-account`, `agent-shim` and `gh-shim`
 

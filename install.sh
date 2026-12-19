@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# install.sh — symlink kube, logs, ports, monitor, vox, battery and agent-account
-# into ~/.local/bin, and gh-shim as "gh" and agent-shim as "claude", "codex",
+# install.sh — symlink kube, logs, ports, monitor, vox (Linux only), battery and
+# agent-account into ~/.local/bin, and gh-shim as "gh" and agent-shim as "claude", "codex",
 # "cursor-agent" and "agent" into ~/.local/share/terminal-tools/shims.
 # The shared lib/ is resolved relative to each script, so it stays in the repo.
 #
@@ -18,6 +18,10 @@ for tool in kube logs ports monitor vox battery agent-account; do
   src="$REPO/$tool"
   if [[ $tool == monitor && $(uname -s) == Linux ]]; then
     src="$REPO/monitor-linux"
+  fi
+  if [[ $tool == vox && $(uname -s) == Darwin ]]; then
+    printf '\033[33mnote:\033[0m vox is Linux only — skipping\n'
+    continue
   fi
   dst="$BIN/$tool"
   if [[ -e $dst && ! -L $dst ]]; then
@@ -54,4 +58,4 @@ case ":$PATH:" in
 esac
 
 echo
-printf 'Dependencies: \033[36mfzf\033[0m (required), \033[36mkubectl\033[0m (kube/logs), \033[36mlsof\033[0m (ports), \033[36mswiftc\033[0m (monitor, macOS), \033[36mjq\033[0m + \033[36mhyprctl\033[0m (monitor, Linux), \033[36mvoxtype\033[0m (vox), \033[36mswiftc\033[0m (battery, macOS), \033[36mjq\033[0m (agent-account).\n'
+printf 'Dependencies: \033[36mfzf\033[0m (required), \033[36mkubectl\033[0m (kube/logs), \033[36mlsof\033[0m (ports), \033[36mswiftc\033[0m (monitor, macOS), \033[36mjq\033[0m + \033[36mhyprctl\033[0m (monitor, Linux), \033[36mvoxtype\033[0m (vox, Linux), \033[36mswiftc\033[0m (battery, macOS), \033[36mjq\033[0m (agent-account).\n'

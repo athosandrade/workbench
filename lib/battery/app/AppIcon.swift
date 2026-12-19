@@ -1,5 +1,5 @@
 // AppIcon.swift — draws lib/battery/app/AppIcon.png, the BatteryBar app icon,
-// in the style of the MonitorBar and VoxBar icons: a rounded square with a
+// in the style of the MonitorBar icon: a rounded square with a
 // gradient, a white object, a dark screen inside, mint details.
 // Not part of the app build. Run it again after a change:
 //   swift lib/battery/app/AppIcon.swift lib/battery/app/AppIcon.png
@@ -57,7 +57,7 @@ withShadow(blur: 20, offset: 8, alpha: 0.25) {
 let screen = rounded(body.insetBy(dx: 28, dy: 28), 40)
 NSGradient(starting: screenTop, ending: screenBottom)!.draw(in: screen, angle: -90)
 
-// Charge: three mint bars, like the level bars of the VoxBar microphone.
+// Charge: three mint bars, like the level bars of a microphone.
 let bars = body.insetBy(dx: 72, dy: 72)
 let gap: CGFloat = 36
 let barWidth = (bars.width - 2 * gap) / 3
