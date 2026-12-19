@@ -48,4 +48,4 @@ read the file. With `XDG_DATA_HOME`, the file is in
 |----------|---------|--------|
 | `VOX_HISTORY_MAX` | `15` | The number of dictations that `vox record` keeps. Set it where the daemon runs the hook |
 | `VOX_HISTORY_FILE` | the path above | The history file |
-| `VOX_STATE_DIR` | `/tmp/voxtype` | The folder that `vox status` reads. The daemon writes there with `state_file = "auto"` in its config |
+| `VOX_STATE_DIR` | `$XDG_RUNTIME_DIR/voxtype`, or `/tmp/voxtype` without that variable | The folder that `vox status` reads. The daemon writes there with `state_file = "auto"` in its config |

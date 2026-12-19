@@ -14,8 +14,9 @@ zmodload zsh/datetime
 HIST=${VOX_HISTORY_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/terminal-tools/vox-history}
 MAX=${VOX_HISTORY_MAX:-15}
 RS=$'\036'   # record separator: a dictation can hold newlines and tabs, never this
-# The daemon writes these (`state_file = "auto"` in its config).
-STATE_DIR=${VOX_STATE_DIR:-/tmp/voxtype}
+# The daemon writes `state` and `pid` here (`state_file = "auto"` in its config).
+# It uses /tmp only without XDG_RUNTIME_DIR.
+STATE_DIR=${VOX_STATE_DIR:-${XDG_RUNTIME_DIR:-/tmp}/voxtype}
 
 usage() {
   cat <<'EOF'
@@ -92,12 +93,12 @@ case ${1:-list} in
 
   status)
     # A dead pid means the daemon crashed or was stopped; its state file stays.
-    local pid=$(<$STATE_DIR/pid 2>/dev/null)
+    local pid=$(cat $STATE_DIR/pid 2>/dev/null)
     if [[ $pid != <1-> ]] || ! kill -0 $pid 2>/dev/null; then
       print "not running"
       exit 1
     fi
-    local state=$(<$STATE_DIR/state 2>/dev/null)
+    local state=$(cat $STATE_DIR/state 2>/dev/null)
     case $state in
       recording|transcribing) print $state ;;
       *) print ready ;;
