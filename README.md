@@ -27,7 +27,7 @@ Nothing here is tied to one machine. A value that depends on the machine, such a
 | `logs` | Follows the logs of Deployments, StatefulSets, DaemonSets and standalone Jobs in all namespaces, and connects again when the stream ends. | [logs](docs/fzf-tools.md#logs) |
 | `ports` | Shows the processes that listen on TCP ports and stops them after a confirmation. | [ports](docs/fzf-tools.md#ports) |
 | `monitor` | Turns the external display off and on without unplugging it. On macOS, a USB-C monitor with Power Delivery keeps charging the Mac. The menu bar app, MonitorBar, can also add a [virtual display](docs/monitor-virtual-display.md) for a [Moonlight](https://moonlight-stream.org) stream. On Linux with Hyprland, it also has a pause and an Omarchy bar widget. | [monitor](docs/monitor.md) |
-| `vox` | Keeps the last 15 [Voxtype](https://github.com/peteonrails/voxtype) dictations, so that you can copy one again. The menu bar app, VoxBar (macOS), also shows the state of Voxtype and can restart it. | [vox](docs/vox.md) |
+| `vox` | Keeps the last 15 [Voxtype](https://github.com/peteonrails/voxtype) dictations, so that you can copy one again. | [vox](docs/vox.md) |
 | `battery` | Shows the battery of connected Bluetooth devices that have the standard GATT Battery Service, also of keyboards that macOS shows no battery for. The menu bar app is BatteryBar. | [battery](docs/battery.md) |
 | `gh-shim` | Runs as `gh`. With several GitHub accounts, it uses the account that a config file maps to the owner of the repository. | [gh-shim](docs/gh-shim.md) |
 | `agent-account` | Keeps several [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Codex](https://github.com/openai/codex) and Cursor CLI accounts, with optional labels and tags. You choose the one that the next session uses. A running session keeps its account. | [agent-account](docs/agent-account.md) |
@@ -42,7 +42,7 @@ Nothing here is tied to one machine. A value that depends on the machine, such a
 | `ports` | macOS, Linux, WSL2 | `zsh`, `lsof` (macOS has it; on Debian or Ubuntu, `apt install lsof`), and fzf 0.74 or later for the picker |
 | `monitor` | macOS | `zsh` and `swiftc`. The HDMI switch needs Apple Silicon |
 | `monitor` | Linux with Hyprland | `bash` 4 or later and `jq`. The bar widget needs Omarchy |
-| `vox` | macOS, Linux | `zsh` and Voxtype. VoxBar needs macOS and `swiftc` |
+| `vox` | Linux | `zsh` and Voxtype |
 | `battery` | macOS | `zsh`, `swiftc` and the Bluetooth permission |
 | `gh-shim` | macOS, Linux | `bash`, `git` and the [GitHub CLI](https://cli.github.com) |
 | `agent-account` | macOS, Linux | `bash`, `jq`, and at least one of Claude Code, Codex or the Cursor CLI |
@@ -59,7 +59,7 @@ cd workbench
 
 `install.sh` prints one `linked` line for each link that it makes:
 
-- `kube`, `logs`, `ports`, `monitor`, `vox`, `battery` and `agent-account` go in `~/.local/bin`. Put this folder on your `PATH`.
+- `kube`, `logs`, `ports`, `monitor`, `vox` (Linux only), `battery` and `agent-account` go in `~/.local/bin`. Put this folder on your `PATH`.
 - The shims `gh`, `claude`, `codex`, `cursor-agent` and `agent` go in `~/.local/share/terminal-tools/shims`. They work only when this folder comes **first** on your `PATH`. Read [gh-shim](docs/gh-shim.md#installation-on-path) and [agent-account](docs/agent-account.md#put-the-shims-first-on-path) before you change it.
 
 **`install.sh` replaces a link with the same name.** It skips a file or folder that is not a link. To use other folders, set `BIN` and `SHIMS`, for example `BIN=~/bin ./install.sh`.
@@ -76,7 +76,7 @@ ports kill 3000      # stop all the matches, after a confirmation
 monitor off          # turn the external display off
 monitor on           # turn it back on
 monitor app          # build and open MonitorBar (macOS)
-vox copy             # copy the newest dictation
+vox copy             # copy the newest dictation (Linux)
 battery              # show the batteries (macOS)
 agent-account list   # list the accounts
 ```
